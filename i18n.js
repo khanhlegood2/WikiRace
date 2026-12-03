@@ -1,0 +1,283 @@
+// WikiRace languages: every word the players see, in English and Vietnamese.
+'use strict';
+
+const LANGS = {
+  en: { label: 'English', short: 'EN', htmlLang: 'en', wiki: 'en', wikiHost: 'en.wikipedia.org', mainPage: 'Main Page', title: 'WikiRace', desc: 'A party game for desktop browsers. Race your friends from one Wikipedia article to another using only the links.' },
+  vi: { label: 'Tiếng Việt', short: 'VI', htmlLang: 'vi', wiki: 'vi', wikiHost: 'vi.wikipedia.org', mainPage: 'Trang Chính', title: 'WikiRace – Đua Wiki', desc: 'Trò chơi đua chữ cho trình duyệt máy tính. Đua cùng bạn bè từ bài viết Wikipedia này sang bài khác, chỉ dùng các liên kết.' },
+};
+
+// {name}-style placeholders are filled in by t(). Words that change form with a number
+// get a singular and a plural key ('click' / 'clicks') and are picked with w().
+const STRINGS = {
+  en: {
+    tagline: 'Race your friends from one Wikipedia article to another, using only the links.',
+    nameLabel: 'Your name',
+    namePlaceholder: 'What should we call you?',
+    createBtn: 'Create a room',
+    or: 'or',
+    codePlaceholder: 'Code',
+    codeLabel: 'Room code',
+    joinBtn: 'Join',
+    foot: 'Articles load live from Wikipedia and are available under the Creative Commons Attribution-ShareAlike 4.0 License. WikiRace is not affiliated with Wikipedia or the Wikimedia Foundation.',
+
+    roomCode: 'Room code',
+    copyLink: 'Copy invite link',
+    playersOne: 'Just you so far',
+    players: '{n} players in the room',
+    host: 'host',
+    theHost: 'the host',
+    you: 'you',
+    settings: 'Game settings',
+    timeLimit: 'Time limit per round',
+    pointsPerSecond: 'Points per second',
+    min1: '1 minute',
+    min2: '2 minutes',
+    min3: '3 minutes',
+    min5: '5 minutes',
+    min10: '10 minutes',
+    minute: 'minute',
+    minutes: 'minutes',
+    startRace: 'Start the race',
+    startAlone: 'You can start alone to try it out, or wait for friends to join.',
+    waitingStart: 'Waiting for {host} to start the race.',
+
+    roundOf: 'Round {n} of {total}',
+    endRound: 'End round',
+    startAt: 'Start at',
+    getTo: 'Get to',
+
+    roundResults: 'Round {n} results',
+    click: 'click',
+    clicks: 'clicks',
+    seconds: 'seconds',
+    dnf: 'DNF',
+    awayLabel: 'away',
+    outOfTime: 'out of time',
+    points: 'points',
+    totalSoFar: 'total so far',
+    startRound: 'Start round {n}',
+    showFinal: 'Show final results',
+    waitingNext: 'Waiting for {host} to start the next round.',
+    waitingFinal: 'Waiting for {host} to show the final results.',
+    doneLine: '{clicks} in {secs}s',
+
+    wins: '{name} wins!',
+    winsSub: '{points} points over {rounds}, the lowest total in the room',
+    round: 'round',
+    rounds: 'rounds',
+    finished: 'finished',
+    fastest: 'Fastest',
+    fewestClicks: 'Fewest clicks',
+    fastestHow: '{secs} seconds over {n} {word}',
+    fewestHow: '{n} {word} over {rounds}',
+    noneTitle: 'Nobody reached a target',
+    noneHow: 'Fastest and fewest clicks go unawarded this game.',
+    playAgain: 'Play again',
+    waitingAgain: 'Waiting for {host} to start another game.',
+
+    rule: 'Score = clicks + {factor} × seconds. Lowest score wins. Anyone who has not arrived after {limit} {word} is scored at the full time limit plus {penalty} points.',
+    madeIt: '{name} made it in {n} {word}.',
+    reached: 'You reached {target} in {n} {word} and {secs} seconds. Waiting for everyone else.',
+    timeUp: 'Time is up. Adding up the scores.',
+    loadingFailed: 'That article would not load. Try the link again or pick another.',
+    startFailed: 'The starting article would not load. Check your connection.',
+    inviteCopied: 'Invite link copied.',
+    copyManual: 'Copy this link: {link}',
+
+    soundOn: 'Sound on',
+    soundOff: 'Sound off',
+    langTitle: 'Language',
+    hostPicksLang: 'The host picks the language for the room.',
+    langChanged: 'The host switched the room to {lang}.',
+    langLocked: 'The language is fixed once a round starts. You can change it in the waiting room.',
+
+    errNoLibrary: 'The connection library did not load. Check your internet connection and reload the page.',
+    errNoName: 'Type a name first.',
+    errBadCode: 'Enter the four-letter room code from your host.',
+    errRoomOpen: 'Could not open a room. Check your internet connection and try again.',
+    errServiceDropped: 'Connection to the room service dropped. Players already here can keep playing.',
+    errNoRoom: 'No room has that code. Check it with your host.',
+    errConnect: 'Could not connect. Check your internet connection and try again.',
+    errUnreachable: 'Could not reach that room. Some networks block direct connections between browsers; try a different network.',
+    rejectStarted: 'That game has already started. Ask the host to add you next game.',
+    rejectFull: 'That room is full.',
+    rejectOther: 'The host turned down the connection.',
+    errLostRoom: 'Lost the room. The host may have closed their tab.',
+    errReconnecting: 'Connection to the room dropped. Reconnecting.',
+
+    credit: 'From Wikipedia, the free encyclopedia',
+    license: 'Text from Wikipedia, available under the Creative Commons Attribution-ShareAlike 4.0 License.',
+    away: 'away',
+  },
+  vi: {
+    tagline: 'Đua cùng bạn bè từ bài viết Wikipedia này sang bài viết khác, chỉ bằng những liên kết.',
+    nameLabel: 'Tên của bạn',
+    namePlaceholder: 'Gọi bạn là gì nhỉ?',
+    createBtn: 'Tạo phòng',
+    or: 'hoặc',
+    codePlaceholder: 'Mã',
+    codeLabel: 'Mã phòng',
+    joinBtn: 'Vào phòng',
+    foot: 'Bài viết được tải trực tiếp từ Wikipedia và phát hành theo giấy phép Creative Commons Attribution-ShareAlike 4.0. WikiRace không liên kết với Wikipedia hay Quỹ Wikimedia.',
+
+    roomCode: 'Mã phòng',
+    copyLink: 'Sao chép liên kết mời',
+    playersOne: 'Mới chỉ có bạn',
+    players: '{n} người chơi trong phòng',
+    host: 'chủ phòng',
+    theHost: 'chủ phòng',
+    you: 'bạn',
+    settings: 'Cài đặt trận đấu',
+    timeLimit: 'Thời gian mỗi vòng',
+    pointsPerSecond: 'Điểm mỗi giây',
+    min1: '1 phút',
+    min2: '2 phút',
+    min3: '3 phút',
+    min5: '5 phút',
+    min10: '10 phút',
+    minute: 'phút',
+    minutes: 'phút',
+    startRace: 'Bắt đầu cuộc đua',
+    startAlone: 'Bạn có thể bắt đầu một mình để thử, hoặc đợi bạn bè vào chơi.',
+    waitingStart: 'Đang đợi {host} bắt đầu cuộc đua.',
+
+    roundOf: 'Vòng {n}/{total}',
+    endRound: 'Kết thúc vòng',
+    startAt: 'Xuất phát từ',
+    getTo: 'Đến được',
+
+    roundResults: 'Kết quả vòng {n}',
+    click: 'lần nhấp',
+    clicks: 'lần nhấp',
+    seconds: 'giây',
+    dnf: 'DNF',
+    awayLabel: 'vắng',
+    outOfTime: 'không kịp về',
+    points: 'điểm',
+    totalSoFar: 'tổng đến giờ',
+    startRound: 'Bắt đầu vòng {n}',
+    showFinal: 'Xem kết quả chung cuộc',
+    waitingNext: 'Đang đợi {host} bắt đầu vòng tiếp theo.',
+    waitingFinal: 'Đang đợi {host} công bố kết quả chung cuộc.',
+    doneLine: '{clicks} trong {secs} giây',
+
+    wins: '{name} thắng!',
+    winsSub: '{points} điểm sau {rounds}, tổng điểm thấp nhất phòng',
+    round: 'vòng',
+    rounds: 'vòng',
+    finished: 'về đích',
+    fastest: 'Nhanh nhất',
+    fewestClicks: 'Ít nhấp nhất',
+    fastestHow: 'Tổng {secs} giây sau {n} {word}',
+    fewestHow: 'Tổng {n} {word} sau {rounds}',
+    noneTitle: 'Không ai về đích',
+    noneHow: 'Trận này không có giải nhanh nhất và ít nhấp nhất.',
+    playAgain: 'Chơi lại',
+    waitingAgain: 'Đang đợi {host} bắt đầu trận mới.',
+
+    rule: 'Điểm = số lần nhấp + {factor} × số giây. Điểm thấp nhất thắng. Ai chưa về đích sau {limit} {word} sẽ bị tính trọn thời gian giới hạn cộng thêm {penalty} điểm.',
+    madeIt: '{name} đã về đích với {n} {word}.',
+    reached: 'Bạn đã đến {target} chỉ với {n} {word}, trong {secs} giây. Đang đợi mọi người.',
+    timeUp: 'Hết giờ. Đang tổng kết điểm.',
+    loadingFailed: 'Không tải được bài viết này. Hãy thử lại liên kết hoặc chọn liên kết khác.',
+    startFailed: 'Không tải được bài viết xuất phát. Hãy kiểm tra kết nối mạng.',
+    inviteCopied: 'Đã sao chép liên kết mời.',
+    copyManual: 'Hãy sao chép liên kết này: {link}',
+
+    soundOn: 'Âm thanh: bật',
+    soundOff: 'Âm thanh: tắt',
+    langTitle: 'Ngôn ngữ',
+    hostPicksLang: 'Chủ phòng chọn ngôn ngữ cho cả phòng.',
+    langChanged: 'Chủ phòng đã chuyển phòng sang {lang}.',
+    langLocked: 'Ngôn ngữ được cố định khi vòng chơi bắt đầu. Bạn có thể đổi ở phòng chờ.',
+
+    errNoLibrary: 'Không tải được thư viện kết nối. Hãy kiểm tra mạng và tải lại trang.',
+    errNoName: 'Hãy nhập tên trước đã.',
+    errBadCode: 'Hãy nhập mã phòng gồm bốn chữ cái mà chủ phòng đã chia sẻ.',
+    errRoomOpen: 'Không mở được phòng. Hãy kiểm tra mạng và thử lại.',
+    errServiceDropped: 'Đã mất kết nối tới máy chủ phòng chơi. Những người đang trong phòng vẫn chơi tiếp được.',
+    errNoRoom: 'Không có phòng nào với mã đó. Hãy hỏi lại chủ phòng.',
+    errConnect: 'Không kết nối được. Hãy kiểm tra mạng và thử lại.',
+    errUnreachable: 'Không tới được phòng đó. Một số mạng chặn kết nối trực tiếp giữa các trình duyệt; hãy thử mạng khác.',
+    rejectStarted: 'Trận đấu đã bắt đầu. Hãy nhờ chủ phòng thêm bạn vào trận sau.',
+    rejectFull: 'Phòng đã đầy.',
+    rejectOther: 'Chủ phòng đã từ chối kết nối.',
+    errLostRoom: 'Đã mất phòng. Có thể chủ phòng đã đóng thẻ trình duyệt của họ.',
+    errReconnecting: 'Mất kết nối tới phòng. Đang kết nối lại.',
+
+    credit: 'Từ Wikipedia, bách khoa toàn thư mở',
+    license: 'Nội dung lấy từ Wikipedia, phát hành theo giấy phép Creative Commons Attribution-ShareAlike 4.0.',
+    away: 'vắng mặt',
+  },
+};
+
+// Copy for the messages the host sends to other players; follows the language of that round.
+const SERVER_STRINGS = {
+  en: { started: 'That game has already started. Ask the host to add you next game.', full: 'That room is full.', defaultName: 'Player' },
+  vi: { started: 'Trận đấu đã bắt đầu. Hãy nhờ chủ phòng thêm bạn vào trận sau.', full: 'Phòng đã đầy.', defaultName: 'Người chơi' },
+};
+
+const LANG_STORE_KEY = 'wr-lang';
+const readLang = () => { try { return localStorage.getItem(LANG_STORE_KEY); } catch { return null; } };
+const writeLang = l => { try { localStorage.setItem(LANG_STORE_KEY, l); } catch {} };
+const STORED_LANG = readLang();
+const INITIAL_LANG = LANGS[STORED_LANG] ? STORED_LANG
+  : (String(navigator.language || '').toLowerCase().startsWith('vi') ? 'vi' : 'en');
+
+let lang = INITIAL_LANG;
+
+// t('key', { name: 'An' }) — a missing key falls back to English, then to the key itself
+function t(key, vars) {
+  let s = STRINGS[lang] && STRINGS[lang][key] != null ? STRINGS[lang][key] : STRINGS.en[key];
+  if (s == null) return key;
+  if (vars) s = s.replace(/\{(\w+)\}/g, (m, k) => (vars[k] != null ? String(vars[k]) : m));
+  return s;
+}
+// w('click', 3) -> "clicks" in English, "lần nhấp" in Vietnamese
+function w(key, n) { return t(n === 1 ? key : `${key}s`); }
+const fmtNum = n => new Intl.NumberFormat(LANGS[lang].htmlLang).format(n);
+const numWord = (n, key) => `${fmtNum(n)} ${w(key, n)}`;
+
+// Copy the data-i18n attributes of index.html into the page.
+function applyStaticI18n(root = document) {
+  root.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = t(el.dataset.i18n); });
+  root.querySelectorAll('[data-i18n-placeholder]').forEach(el => { el.placeholder = t(el.dataset.i18nPlaceholder); });
+  root.querySelectorAll('[data-i18n-aria]').forEach(el => { el.setAttribute('aria-label', t(el.dataset.i18nAria)); el.title = t(el.dataset.i18nAria); });
+}
+
+function syncLangButtons() {
+  document.querySelectorAll('.langSwitch [data-lang]').forEach(btn => {
+    const on = btn.dataset.lang === lang;
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-pressed', String(on));
+  });
+}
+
+function setLang(next) {
+  if (!LANGS[next] || next === lang) return;
+  lang = next;
+  writeLang(lang);
+  document.documentElement.lang = LANGS[lang].htmlLang;
+  document.title = LANGS[lang].title;
+  document.querySelector('meta[name="description"]')?.setAttribute('content', LANGS[lang].desc);
+  document.body.dataset.lang = lang;
+  applyStaticI18n();
+  syncLangButtons();
+  // screens draw their own text; let the app redraw whatever is on screen
+  document.dispatchEvent(new CustomEvent('langchange', { detail: lang }));
+}
+
+// Runs before the app script loads: sets <html lang>, the title and the static copy.
+function initLangSwitch() {
+  document.documentElement.lang = LANGS[lang].htmlLang;
+  document.title = LANGS[lang].title;
+  document.querySelector('meta[name="description"]')?.setAttribute('content', LANGS[lang].desc);
+  document.body.dataset.lang = lang;
+  applyStaticI18n();
+  syncLangButtons();
+  // The app decides when a change is allowed, so the buttons only announce the pick.
+  document.querySelectorAll('.langSwitch [data-lang]').forEach(btn => {
+    btn.addEventListener('click', () => document.dispatchEvent(new CustomEvent('langpicked', { detail: btn.dataset.lang })));
+  });
+}
+initLangSwitch();

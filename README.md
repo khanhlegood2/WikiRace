@@ -1,6 +1,6 @@
 # WikiRace
 
-A party game for desktop browsers. Everyone starts on the same Wikipedia article and races to reach another one, using only the links in the text.
+A party game for desktop browsers. Everyone starts on the same Wikipedia article and races to reach another one, using only the links in the text. It plays in English or Vietnamese.
 
 **Play it:** https://haydenschmitty.github.io/WikiRace/
 
@@ -8,10 +8,20 @@ A party game for desktop browsers. Everyone starts on the same Wikipedia article
 
 1. One person creates a room and shares the four-letter code (or the invite link).
 2. Everyone else joins from their own computer. Up to 12 players.
-3. Each round picks a random start article and a random target from a pool of about 1,550 well-known articles.
+3. Each round picks a random start article and a random target from a pool of about 1,550 well-known articles (about 450 in Vietnamese mode).
 4. Click links until you land on the target. An overlay shows the timer and every player's click count as it happens.
 5. After each round you see everyone's clicks, time, score and the path they took.
 6. After the last round there is an overall winner, plus awards for fastest and fewest clicks.
+
+### Language
+
+The **Tiếng Việt / English** switch sits in the bottom-right corner and remembers your choice. Picking Vietnamese translates the whole game and moves it to the Vietnamese Wikipedia: articles are read from `vi.wikipedia.org` and start/target pairs come from [`pool.vi.js`](pool.vi.js).
+
+The language belongs to the room, so everyone sees the same words and the same articles:
+
+- The host chooses it in the waiting room; it travels with the game state, so every guest's screen follows.
+- It cannot change while a round is being played; the host can switch again on the final screen, before the next game.
+- The pair for the next round is picked as soon as the language changes, so the article names on screen always match the words around them.
 
 ### Scoring
 
@@ -27,14 +37,17 @@ WikiRace is a static site: plain HTML, CSS and JavaScript with no build step and
 
 - **Rooms** use [PeerJS](https://peerjs.com/) (WebRTC). The host's tab holds the game state and sends it to every guest. PeerJS's free public broker is only used to introduce the browsers to each other.
 - **Articles** come from Wikipedia's public API (`action=parse`) and are rendered inside the page, so every link click can be counted. Only links to other articles are clickable.
-- **The pool** of start and target articles lives in [`pool.js`](pool.js). Add any exact English Wikipedia article title to it (not a redirect or a disambiguation page).
+- **The pool** of English start and target articles lives in [`pool.js`](pool.js); the Vietnamese one lives in [`pool.vi.js`](pool.vi.js). Add any exact article title to either (not a redirect or a disambiguation page). The Vietnamese list does not need to match the English one entry for entry: when a concept has no Vietnamese article, its title is simply left out.
+- **Words** for both languages live in [`i18n.js`](i18n.js). Each screen asks for its copy with `t('key')`; a missing Vietnamese key falls back to English.
 
 | File | What it holds |
 | --- | --- |
 | `index.html` | The screens |
 | `styles.css` | All styling |
 | `app.js` | Rooms, game rules, article rendering, results |
-| `pool.js` | The article pool |
+| `pool.js` | The English article pool |
+| `pool.vi.js` | The Vietnamese article pool |
+| `i18n.js` | Every word in English and Vietnamese, and the language switch |
 
 ## Run it yourself
 
@@ -59,4 +72,4 @@ Code is released under the [MIT License](LICENSE).
 
 Article text and images are loaded live from [Wikipedia](https://www.wikipedia.org/) and are available under the [Creative Commons Attribution-ShareAlike 4.0 License](https://creativecommons.org/licenses/by-sa/4.0/). WikiRace is not affiliated with Wikipedia or the Wikimedia Foundation.
 
-Fonts are [Fredoka](https://fonts.google.com/specimen/Fredoka) and [Lilita One](https://fonts.google.com/specimen/Lilita+One), both under the SIL Open Font License.
+Fonts are [Fredoka](https://fonts.google.com/specimen/Fredoka) and [Lilita One](https://fonts.google.com/specimen/Lilita+One), both under the SIL Open Font License. Vietnamese lettering uses [Baloo 2](https://fonts.google.com/specimen/Baloo+2), which has the Vietnamese glyphs and the same round, chunky look; it is under the SIL Open Font License too.

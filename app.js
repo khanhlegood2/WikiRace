@@ -2,14 +2,16 @@
 /* WikiRace: a frontend-only party game.
    The host's tab holds the game state and sends it to every guest over WebRTC (PeerJS).
    Articles come from Wikipedia's API and are rendered in the page so link clicks can be counted.
-   POOL (the list of possible start and target articles) is defined in pool.js. */
+   POOL (the list of possible start and target articles) is defined in pool.js.
+   Every word on screen comes from i18n.js. The language (English or Vietnamese) belongs to the
+   whole room: the host picks it in the waiting room, it travels with the game state, and it also
+   decides which Wikipedia the articles are read from (en.wikipedia.org or vi.wikipedia.org). */
 
 const PREFIX = 'wikirace-room-';
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const COUNTDOWN_MS = 6000;
 const DNF_PENALTY = 10;
 const MAX_PLAYERS = 12;
-const API = 'https://en.wikipedia.org/w/api.php?format=json&formatversion=2&origin=*';
 const COLORS = ['#ff5a8a', '#ffdd33', '#1fcf7a', '#ff8a3d', '#35c9ff', '#b98cff', '#ff6b5e', '#a6e22e', '#ffb3de', '#2ee6c5', '#ffffff', '#c9d4ff'];
 
 const $ = id => document.getElementById(id);
@@ -21,18 +23,24 @@ const store = {
 const rand = n => Math.floor(Math.random() * n);
 const fmtClock = ms => { const t = Math.floor(Math.max(0, ms) / 100); return `${Math.floor(t / 600)}:${String(Math.floor(t / 10) % 60).padStart(2, '0')}.${t % 10}`; };
 const fmtScore = x => x.toFixed(1);
-const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const normTitle = t => { t = String(t).replace(/_/g, ' ').trim(); return t.charAt(0).toUpperCase() + t.slice(1); };
 const same = (a, b) => normTitle(a) === normTitle(b);
 const colorOf = p => COLORS[(p.color | 0) % COLORS.length];
 const cursor = color => `<svg class="cur" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 2.5v17l4.7-4.2 3 7 2.9-1.3-3-6.8 6.3-.2z" fill="${color}" stroke="#0d1233" stroke-width="1.8" stroke-linejoin="round"/></svg>`;
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const minLabel = limit => { const m = Math.round(limit / 60), key = `min${m}`, s = t(key); return s === key ? `${fmtNum(m)} ${w('minute', m)}` : s; };
 
 // ---------- identity ----------
 const me = { pid: store.get('sessionStorage', 'wr-pid') || '', name: '' };
 if (!me.pid) { me.pid = Math.random().toString(36).slice(2, 12) + Date.now().toString(36); store.set('sessionStorage', 'wr-pid', me.pid); }
 
 let peer = null, isHost = false, state = null;
+
+// The room's language when it is known, otherwise the language of this screen.
+const roomLang = () => (state && LANGS[state.lang] ? state.lang : lang);
+// Each language has its own article pool, and the round draws its pair from there.
+const poolOf = code => (code === 'vi' && POOL_VI && POOL_VI.length ? POOL_VI : POOL);
+const wikiAPI = code => `https://${LANGS[code].wiki}.wikipedia.org/w/api.php?format=json&formatversion=2&origin=*`;
 
 // ---------- sound, confetti, toast ----------
 let actx = null, muted = store.get('localStorage', 'wr-muted') === '1';
@@ -55,7 +63,7 @@ const sfx = {
   arrive: () => [523, 659, 784, 1047].forEach((f, i) => beep(f, 0.18, i * 0.09)),
   win: () => [523, 659, 784, 1047, 1319].forEach((f, i) => beep(f, 0.24, i * 0.12)),
 };
-function paintMute() { $('mute').textContent = muted ? 'Sound off' : 'Sound on'; $('mute').setAttribute('aria-pressed', String(!muted)); }
+function paintMute() { $('mute').textContent = muted ? t('soundOff') : t('soundOn'); $('mute').setAttribute('aria-pressed', String(!muted)); }
 $('mute').addEventListener('click', () => { muted = !muted; store.set('localStorage', 'wr-muted', muted ? '1' : '0'); paintMute(); if (!muted) sfx.other(); });
 paintMute();
 
@@ -72,20 +80,22 @@ function confetti(n = 90) {
   setTimeout(() => box.remove(), 4800);
 }
 
-let toastTimer = 0;
-function toast(text) { const t = $('toast'); t.textContent = text; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 4000); }
+let toastTimer = 0, langToastAt = 0;
+function toast(text) { const el = $('toast'); el.textContent = text; el.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, 4000); }
 function offline(text) { const o = $('offline'); o.hidden = !text; o.textContent = text || ''; }
 
 // ---------- drifting wall of article links ----------
-{
+function paintWall() {
+  const pool = poolOf(roomLang());
   let html = '';
   for (let r = 0; r < 11; r++) {
     let half = '';
-    for (let i = 0; i < 18; i++) half += `<span>${esc(POOL[rand(POOL.length)])}</span>`;
+    for (let i = 0; i < 18; i++) half += `<span>${esc(pool[rand(pool.length)])}</span>`;
     html += `<div class="wrow" style="animation-duration:${100 + rand(80)}s">${half}${half}</div>`;
   }
   $('wall').innerHTML = html;
 }
+paintWall();
 
 // =====================================================================
 // Host: holds the one true game state and sends it to everyone on change
@@ -94,8 +104,20 @@ const conns = new Map(); // pid -> connection
 const used = new Set();
 let roundStartAt = 0, limitTimer = 0, doneTimer = 0;
 
+// Settings outlive a room, so "play again" and this browser's next room start from the same numbers.
+const DEFAULT_SETTINGS = { rounds: 3, limit: 180, factor: 0.1 };
+function savedSettings() {
+  try {
+    const s = JSON.parse(store.get('localStorage', 'wr-settings') || '{}');
+    return {
+      rounds: Math.min(10, Math.max(1, Math.round(Number(s.rounds) || DEFAULT_SETTINGS.rounds))),
+      limit: [60, 120, 180, 300, 600].includes(Number(s.limit)) ? Number(s.limit) : DEFAULT_SETTINGS.limit,
+      factor: Math.min(2, Math.max(0, Number.isFinite(+s.factor) ? +s.factor : DEFAULT_SETTINGS.factor)),
+    };
+  } catch { return { ...DEFAULT_SETTINGS }; }
+}
 function newState(code) {
-  return { code, phase: 'lobby', settings: { rounds: 3, limit: 180, factor: 0.1 }, round: 0, start: null, target: null, sinceStartMs: 0, players: [], history: [] };
+  return { code, phase: 'lobby', lang, settings: savedSettings(), round: 0, start: null, target: null, sinceStartMs: 0, players: [], history: [] };
 }
 function newPlayer(pid, name, host) {
   const taken = new Set(state.players.map(p => p.color));
@@ -116,6 +138,7 @@ function hostCreate() {
   peer.on('open', () => {
     state = newState(code);
     state.players.push(newPlayer(me.pid, me.name, true));
+    hostComposeRound();
     broadcast();
   });
   peer.on('connection', conn => {
@@ -130,8 +153,8 @@ function hostCreate() {
   peer.on('disconnected', () => { if (!peer.destroyed) peer.reconnect(); });
   peer.on('error', err => {
     if (err.type === 'unavailable-id' && !state) { peer.destroy(); hostCreate(); return; }
-    if (!state) homeError('Could not open a room. Check your internet connection and try again.');
-    else if (err.type === 'network' || err.type === 'server-error') toast('Connection to the room service dropped. Players already here can keep playing.');
+    if (!state) homeError(t('errRoomOpen'));
+    else if (err.type === 'network' || err.type === 'server-error') toast(t('errServiceDropped'));
   });
 }
 
@@ -139,11 +162,12 @@ function hostJoin(conn, msg) {
   const pid = String(msg.pid || '').slice(0, 40);
   if (!pid) return;
   let p = state.players.find(x => x.pid === pid);
+  const copy = SERVER_STRINGS[roomLang()] || SERVER_STRINGS.en;
   const reject = reason => { conn.send({ t: 'reject', reason }); setTimeout(() => conn.close(), 600); };
   if (!p) {
-    if (state.phase !== 'lobby') return reject('That game has already started. Ask the host to add you next game.');
-    if (state.players.length >= MAX_PLAYERS) return reject('That room is full.');
-    p = newPlayer(pid, uniqueName(String(msg.name || '').trim().slice(0, 20) || 'Player'), false);
+    if (state.phase !== 'lobby') return reject(copy.started);
+    if (state.players.length >= MAX_PLAYERS) return reject(copy.full);
+    p = newPlayer(pid, uniqueName(String(msg.name || '').trim().slice(0, 20) || copy.defaultName), false);
     state.players.push(p);
   } else {
     const old = conns.get(pid);
@@ -187,14 +211,24 @@ function broadcast() {
   onState(state);
 }
 
-function pickPair() {
-  if (POOL.length - used.size < 2) used.clear();
-  const pick = () => { let t; do { t = POOL[rand(POOL.length)]; } while (used.has(t)); used.add(t); return t; };
+function pickPair(code) {
+  const pool = poolOf(code);
+  if (pool.length - used.size < 2) used.clear();
+  const pick = () => { let t; do { t = pool[rand(pool.length)]; } while (used.has(t)); used.add(t); return t; };
   return [pick(), pick()];
 }
 
+// Chooses the pair for the next round as soon as the language is known, so the waiting room and the
+// countdown already name the two articles. A language change simply prepares a different pair.
+function hostComposeRound() {
+  if (state.phase === 'playing') return;
+  [state.nextStart, state.nextTarget] = pickPair(state.lang);
+}
+
 function hostStartRound() {
-  const [a, b] = pickPair();
+  if (!state.nextStart || !state.nextTarget) hostComposeRound();
+  const a = state.nextStart, b = state.nextTarget;
+  state.nextStart = state.nextTarget = null;
   state.round++;
   state.start = a; state.target = b; state.phase = 'playing';
   roundStartAt = Date.now() + COUNTDOWN_MS;
@@ -217,7 +251,7 @@ function hostEndRound() {
     const secs = p.finished ? p.timeMs / 1000 : limit;
     return { pid: p.pid, name: p.name, color: p.color, clicks: p.clicks, secs, finished: p.finished, path: p.path, score: p.clicks + factor * secs + (p.finished ? 0 : DNF_PENALTY) };
   });
-  state.history.push({ start: state.start, target: state.target, results });
+  state.history.push({ start: state.start, target: state.target, lang: state.lang, results });
   state.phase = 'results';
   broadcast();
 }
@@ -230,6 +264,7 @@ function hostNext() {
 function hostPlayAgain() {
   state.history = []; state.round = 0; state.phase = 'lobby';
   state.players = state.players.filter(p => p.connected);
+  hostComposeRound();
   broadcast();
 }
 
@@ -245,9 +280,9 @@ function guestJoin() {
   peer.on('disconnected', () => { if (!peer.destroyed) peer.reconnect(); });
   peer.on('error', err => {
     if (err.type === 'peer-unavailable') {
-      if (!joined) homeError('No room has that code. Check it with your host.');
+      if (!joined) homeError(t('errNoRoom'));
       else scheduleReconnect();
-    } else if (!joined) homeError('Could not connect. Check your internet connection and try again.');
+    } else if (!joined) homeError(t('errConnect'));
   });
 }
 
@@ -258,22 +293,22 @@ function connectToHost() {
   const timer = setTimeout(() => {
     if (conn.open) return;
     conn.close();
-    if (!joined) homeError('Could not reach that room. Some networks block direct connections between browsers; try a different network.');
+    if (!joined) homeError(t('errUnreachable'));
     else scheduleReconnect();
   }, 15000);
   conn.on('open', () => { clearTimeout(timer); conn.send({ t: 'join', pid: me.pid, name: me.name }); });
   conn.on('data', msg => {
     if (!msg || typeof msg !== 'object') return;
     if (msg.t === 'state') { joined = true; reconnectTries = 0; offline(''); onState(msg.state); }
-    else if (msg.t === 'reject') { rejected = true; homeError(String(msg.reason || 'The host turned down the connection.')); }
+    else if (msg.t === 'reject') { rejected = true; homeError(String(msg.reason || t('rejectOther'))); }
   });
   conn.on('close', () => { clearTimeout(timer); if (joined && !rejected && hostConn === conn) scheduleReconnect(); });
 }
 
 function scheduleReconnect() {
   if (reconnectTimer || !joined) return;
-  if (++reconnectTries > 20) { offline('Lost the room. The host may have closed their tab.'); return; }
-  offline('Connection to the room dropped. Reconnecting.');
+  if (++reconnectTries > 20) { offline(t('errLostRoom')); return; }
+  offline(t('errReconnecting'));
   reconnectTimer = setTimeout(() => {
     reconnectTimer = 0;
     if (peer.disconnected && !peer.destroyed) peer.reconnect();
@@ -299,17 +334,18 @@ function homeError(text) {
   $('homeErr').textContent = text;
   $('createBtn').disabled = $('joinBtn').disabled = false;
   show('home');
+  paintLangSwitch();
 }
 
 function enter(mode) {
   $('homeErr').textContent = '';
-  if (typeof Peer === 'undefined') { $('homeErr').textContent = 'The connection library did not load. Check your internet connection and reload the page.'; return; }
+  if (typeof Peer === 'undefined') { $('homeErr').textContent = t('errNoLibrary'); return; }
   me.name = $('name').value.trim().slice(0, 20);
-  if (!me.name) { $('homeErr').textContent = 'Type a name first.'; $('name').focus(); return; }
+  if (!me.name) { $('homeErr').textContent = t('errNoName'); $('name').focus(); return; }
   store.set('localStorage', 'wr-name', me.name);
   if (mode === 'join') {
     joinCode = $('code').value.trim().toUpperCase();
-    if (!/^[A-Z]{4}$/.test(joinCode)) { $('homeErr').textContent = 'Enter the four-letter room code from your host.'; $('code').focus(); return; }
+    if (!/^[A-Z]{4}$/.test(joinCode)) { $('homeErr').textContent = t('errBadCode'); $('code').focus(); return; }
   }
   $('createBtn').disabled = $('joinBtn').disabled = true;
   beep(660, 0.08);
@@ -337,19 +373,25 @@ const SCREENS = ['home', 'lobby', 'game', 'results', 'final'];
 function show(id) { for (const s of SCREENS) $(s).hidden = s !== id; }
 
 // What we had already seen in the previous state, so sounds and animations fire once per change.
-let seen = { phase: null, round: 0, pids: new Set(), done: new Set() };
+let seen = { phase: null, round: 0, lang: null, pids: new Set(), done: new Set() };
 
 function onState(s) {
   state = s;
+  // The room's language wins on every screen; setLang() redraws, so nothing else is done in this call.
+  if (s.lang && LANGS[s.lang] && s.lang !== lang) { setLang(s.lang); return; }
   const entered = seen.phase !== s.phase || seen.round !== s.round;
   if (s.phase === 'lobby') {
     localRound = 0;
     if (seen.phase === 'lobby' && s.players.some(p => !seen.pids.has(p.pid) && p.pid !== me.pid)) sfx.join();
+    if (seen.phase === 'lobby' && seen.lang && seen.lang !== s.lang) {
+      toast(t('langChanged', { lang: LANGS[s.lang].label }));
+      langToastAt = Date.now();
+    }
   }
   if (s.phase === 'playing') {
     if (localRound !== s.round) beginRound(s);
     else for (const p of s.players) {
-      if (p.finished && !seen.done.has(p.pid) && p.pid !== me.pid) { toast(`${p.name} made it in ${plural(p.clicks, 'click')}.`); sfx.other(); }
+      if (p.finished && !seen.done.has(p.pid) && p.pid !== me.pid) { toast(t('madeIt', { name: p.name, n: fmtNum(p.clicks), word: w('click', p.clicks) })); sfx.other(); }
     }
   } else { clearInterval(tickId); tickId = 0; $('countdown').hidden = true; $('banner').hidden = true; }
   document.body.classList.toggle('playing', s.phase === 'playing');
@@ -358,29 +400,64 @@ function onState(s) {
   else if (s.phase === 'results') renderResults(entered);
   else renderFinal(entered);
   show(s.phase === 'playing' ? 'game' : s.phase);
-  if (entered && s.phase !== 'playing') { window.scrollTo(0, 0); $('toast').hidden = true; }
+  paintLangSwitch();
+  if (entered && s.phase !== 'playing') { window.scrollTo(0, 0); if (Date.now() - langToastAt > 1500) $('toast').hidden = true; }
   if (entered && s.phase === 'final') { confetti(150); sfx.win(); }
-  seen = { phase: s.phase, round: s.round, pids: new Set(s.players.map(p => p.pid)), done: new Set(s.players.filter(p => p.finished).map(p => p.pid)) };
+  seen = { phase: s.phase, round: s.round, lang: s.lang, pids: new Set(s.players.map(p => p.pid)), done: new Set(s.players.filter(p => p.finished).map(p => p.pid)) };
 }
 
-const hostName = () => (state.players.find(p => p.host) || {}).name || 'the host';
+const hostName = () => (state.players.find(p => p.host) || {}).name || t('theHost');
+
 function ruleText() {
   const { factor, limit } = state.settings;
-  return `Score = clicks + ${factor} × seconds. Lowest score wins. Anyone who has not arrived after ${limit / 60} ${limit === 60 ? 'minute' : 'minutes'} is scored at the full time limit plus ${DNF_PENALTY} points.`;
+  return t('rule', { factor: fmtNum(factor), limit: minLabel(limit), word: w('minute', limit / 60), penalty: DNF_PENALTY });
 }
+
+// The language switch is free on the home screen. Inside a room only the host may move it, and only
+// from the waiting room or between rounds; a round in progress keeps the language it started with.
+function canSetLang() {
+  if (!state) return true;
+  if (isHost && (state.phase === 'lobby' || state.phase === 'final')) return true;
+  toast(t(state.phase === 'playing' || state.phase === 'results' ? 'langLocked' : 'hostPicksLang'));
+  return false;
+}
+function paintLangSwitch() {
+  const locked = !!(state && !(isHost && (state.phase === 'lobby' || state.phase === 'final')));
+  const box = document.querySelector('.langSwitch');
+  box.classList.toggle('locked', locked);
+  box.title = t('langTitle');
+}
+
+// The language switch listens in i18n.js; this decides whether the change is allowed.
+function onLangChosen(next) {
+  if (!canSetLang()) return;
+  setLang(next);
+}
+
+document.addEventListener('langchange', () => {
+  paintMute();
+  paintWall();
+  applyAttribution();
+  if (isHost && state) {                  // the room follows the host's pick
+    state.lang = lang;
+    if (state.phase === 'lobby') hostComposeRound();
+    broadcast();
+  } else if (state) onState(state);       // guests just redraw whatever is on screen
+  else { paintLangSwitch(); $('homeErr').textContent = ''; }  // home: the static copy is already swapped
+});
 
 // ---------- waiting room ----------
 function renderLobby() {
   const s = state;
   $('lobbyCode').innerHTML = [...s.code].map(ch => `<span>${esc(ch)}</span>`).join('');
-  $('peopleHead').textContent = s.players.length === 1 ? 'Just you so far' : `${s.players.length} players in the room`;
+  $('peopleHead').textContent = s.players.length === 1 ? t('playersOne') : t('players', { n: fmtNum(s.players.length) });
   // keyed update, so tags already on screen keep bobbing and only new ones pop in
   const ul = $('lobbyPeople'), have = new Map([...ul.children].map(el => [el.dataset.k, el]));
   s.players.forEach((p, i) => {
     let el = have.get(p.pid);
     if (el) have.delete(p.pid);
     else { el = document.createElement('li'); el.className = 'tag'; el.dataset.k = p.pid; el.style.setProperty('--d', (0.45 + (i % 5) * 0.37) + 's'); }
-    const html = `${cursor(colorOf(p))}<span class="nm">${esc(p.name)}${p.host ? '<small>host</small>' : ''}${p.pid === me.pid ? '<small>you</small>' : ''}</span>`;
+    const html = `${cursor(colorOf(p))}<span class="nm">${esc(p.name)}${p.host ? `<small>${esc(t('host'))}</small>` : ''}${p.pid === me.pid ? `<small>${esc(t('you'))}</small>` : ''}</span>`;
     if (el.dataset.h !== html) { el.dataset.h = html; el.innerHTML = html; el.style.setProperty('--c', colorOf(p)); }
     if (ul.children[i] !== el) ul.insertBefore(el, ul.children[i] || null);
   });
@@ -393,8 +470,8 @@ function renderLobby() {
   $('lobbyRule').textContent = ruleText();
   $('startBtn').hidden = !isHost;
   $('lobbyWait').textContent = isHost
-    ? (s.players.length === 1 ? 'You can start alone to try it out, or wait for friends to join.' : '')
-    : `Waiting for ${hostName()} to start the race.`;
+    ? (s.players.length === 1 ? t('startAlone') : '')
+    : t('waitingStart', { host: hostName() });
 }
 function settingsChanged() {
   if (!isHost || !state) return;
@@ -402,14 +479,15 @@ function settingsChanged() {
   state.settings.rounds = Math.round(clamp(parseFloat($('setRounds').value), 1, 10, state.settings.rounds));
   state.settings.limit = clamp(parseInt($('setLimit').value, 10), 60, 600, 180);
   state.settings.factor = Math.round(clamp(parseFloat($('setFactor').value), 0, 2, state.settings.factor) * 100) / 100;
+  store.set('localStorage', 'wr-settings', JSON.stringify({ rounds: state.settings.rounds, limit: state.settings.limit, factor: state.settings.factor }));
   broadcast();
 }
 for (const id of ['setRounds', 'setLimit', 'setFactor']) $(id).addEventListener('change', settingsChanged);
 $('startBtn').addEventListener('click', () => { if (isHost) hostStartRound(); });
 $('copyBtn').addEventListener('click', async () => {
   const link = location.href.split(/[?#]/)[0] + '?room=' + state.code;
-  try { await navigator.clipboard.writeText(link); toast('Invite link copied.'); }
-  catch { toast('Copy this link: ' + link); }
+  try { await navigator.clipboard.writeText(link); toast(t('inviteCopied')); }
+  catch { toast(t('copyManual', { link })); }
 });
 
 // ---------- the race ----------
@@ -417,6 +495,7 @@ let localRound = 0, t0 = 0, my = null, busy = false, tickId = 0, lastCd = null;
 
 function beginRound(s) {
   localRound = s.round;
+  const code = s.lang || lang;
   t0 = performance.now() - s.sinceStartMs;
   const mine = s.players.find(p => p.pid === me.pid) || {};
   my = {
@@ -427,12 +506,12 @@ function beginRound(s) {
   busy = false; lastCd = null;
   $('banner').hidden = true;
   if (my.finished) arrivedBanner();
-  $('cdRound').textContent = `Round ${s.round} of ${s.settings.rounds}`;
+  $('cdRound').textContent = t('roundOf', { n: s.round, total: s.settings.rounds });
   $('cdStart').textContent = s.start;
   $('cdTarget').textContent = s.target;
   $('cdBlurb').textContent = '';
   $('gTarget').title = '';
-  fetchBlurb(s.target).then(d => {
+  fetchBlurb(s.target, code).then(d => {
     if (localRound !== s.round || !d) return;
     $('cdBlurb').textContent = d.charAt(0).toUpperCase() + d.slice(1);
     $('gTarget').title = d;
@@ -440,9 +519,9 @@ function beginRound(s) {
   clearArticle();
   const round = s.round;
   setLoading(true);
-  fetchArticle(my.path[my.path.length - 1])
+  fetchArticle(my.path[my.path.length - 1], code)
     .then(art => { if (localRound === round) showArticle(art); })
-    .catch(() => toast('The starting article would not load. Check your connection.'))
+    .catch(() => toast(t('startFailed')))
     .finally(() => { if (localRound === round) setLoading(false); });
   if (!tickId) tickId = setInterval(tick, 100);
   tick();
@@ -467,13 +546,13 @@ function tick() {
   $('limitFill').style.width = (100 * shown / limitMs) + '%';
   if (!my.finished && !my.timeUp && el >= limitMs) {
     my.timeUp = true;
-    const b = $('banner'); b.textContent = 'Time is up. Adding up the scores.'; b.hidden = false;
+    const b = $('banner'); b.textContent = t('timeUp'); b.hidden = false;
   }
 }
 
 function renderGame() {
   const s = state;
-  $('gRound').textContent = `Round ${s.round} of ${s.settings.rounds}`;
+  $('gRound').textContent = t('roundOf', { n: s.round, total: s.settings.rounds });
   $('gStart').textContent = s.start;
   $('gTarget').textContent = s.target;
   $('endBtn').hidden = !isHost;
@@ -482,15 +561,16 @@ function renderGame() {
     const clicks = mine ? my.clicks : p.clicks;
     const done = mine ? my.finished : p.finished;
     const time = mine ? my.timeMs : p.timeMs;
-    const right = done ? `${clicks} in ${(time / 1000).toFixed(1)}s` : plural(clicks, 'click');
-    return `<li class="${mine ? 'me ' : ''}${done ? 'done ' : ''}${p.connected ? '' : 'off'}"><span class="n">${cursor(colorOf(p))}<span>${esc(p.name)}${p.connected ? '' : ' (away)'}</span></span><span class="c">${right}</span></li>`;
+    const right = done ? t('doneLine', { clicks: fmtNum(clicks), secs: (time / 1000).toFixed(1) }) : numWord(clicks, 'click');
+    const away = p.connected ? '' : ` <span class="away">(${esc(t('away'))})</span>`;
+    return `<li class="${mine ? 'me ' : ''}${done ? 'done ' : ''}${p.connected ? '' : 'off'}"><span class="n">${cursor(colorOf(p))}<span>${esc(p.name)}${away}</span></span><span class="c">${right}</span></li>`;
   }).join('');
 }
 $('endBtn').addEventListener('click', () => { if (isHost) hostEndRound(); });
 
 function arrivedBanner() {
   const b = $('banner');
-  b.textContent = `You reached ${state.target} in ${plural(my.clicks, 'click')} and ${(my.timeMs / 1000).toFixed(1)} seconds. Waiting for everyone else.`;
+  b.textContent = t('reached', { target: state.target, n: fmtNum(my.clicks), word: w('click', my.clicks), secs: (my.timeMs / 1000).toFixed(1) });
   b.hidden = false;
 }
 
@@ -510,7 +590,7 @@ async function go(title, frag) {
   if (same(title, state.target)) { my.path.push(state.target); finish(); }
   else renderGame();
   try {
-    const art = await fetchArticle(title);
+    const art = await fetchArticle(title, roomLang());
     if (round !== localRound || state.phase !== 'playing') return;
     if (!my.finished) {
       my.path.push(art.title);
@@ -522,7 +602,7 @@ async function go(title, frag) {
     if (round === localRound && !my.finished) {
       my.clicks--;
       renderGame();
-      toast('That article would not load. Try the link again or pick another.');
+      toast(t('loadingFailed'));
     }
   } finally {
     if (round === localRound) { busy = false; setLoading(false); }
@@ -531,10 +611,10 @@ async function go(title, frag) {
 
 // ---------- Wikipedia ----------
 const cache = new Map();
-async function fetchArticle(title) {
-  const key = normTitle(title);
+async function fetchArticle(title, code = roomLang()) {
+  const key = code + '|' + normTitle(title);
   if (cache.has(key)) return cache.get(key);
-  const url = `${API}&action=parse&redirects=1&prop=text%7Cdisplaytitle&disableeditsection=1&page=${encodeURIComponent(title)}`;
+  const url = `${wikiAPI(code)}&action=parse&redirects=1&prop=text%7Cdisplaytitle&disableeditsection=1&page=${encodeURIComponent(title)}`;
   let res;
   for (let attempt = 0; ; attempt++) {   // Wikipedia throttles bursts from one network; wait and retry
     res = await fetch(url);
@@ -545,19 +625,23 @@ async function fetchArticle(title) {
   if (!res.ok) throw new Error('Wikipedia returned ' + res.status);
   const j = await res.json();
   if (!j.parse) throw new Error(j.error ? j.error.info : 'No article');
-  const art = { title: j.parse.title, display: j.parse.displaytitle || esc(j.parse.title), html: j.parse.text };
-  cache.set(key, art); cache.set(normTitle(art.title), art);
+  const art = { title: j.parse.title, display: j.parse.displaytitle || esc(j.parse.title), html: j.parse.text, lang: code };
+  cache.set(key, art); cache.set(code + '|' + normTitle(art.title), art);
   return art;
 }
-async function fetchBlurb(title) {
+async function fetchBlurb(title, code = roomLang()) {
   try {
-    const res = await fetch(`${API}&action=query&prop=description&redirects=1&titles=${encodeURIComponent(title)}`);
+    const res = await fetch(`${wikiAPI(code)}&action=query&prop=description&redirects=1&titles=${encodeURIComponent(title)}`);
     const j = await res.json();
     return (j.query.pages[0] && j.query.pages[0].description) || '';
   } catch { return ''; }
 }
 
-const NOT_ARTICLE = /^(File|Image|Media|Category|Help|Wikipedia|WP|Special|Template|Talk|Portal|User|Draft|Module|MediaWiki|Book|TimedText|Education[ _]Program|Gadget|[A-Za-z]+[ _]talk):/i;
+const NAMESPACES = {
+  en: /^(File|Image|Media|Category|Help|Wikipedia|WP|Special|Template|Talk|Portal|User|Draft|Module|MediaWiki|Book|TimedText|Education[ _]Program|Gadget|[A-Za-z]+[ _]talk):/i,
+  vi: /^(Thể[ _]loại|Tập[ _]tin|Hình[ _]ảnh|Phương[ _]tiện|Trợ[ _]giúp|Wikipedia|WP|Đặc[ _]biệt|Bản[ _]mẫu|Thảo[ _]luận|Cổng[ _]thông[ _]tin|Thành[ _]viên|Mô[ _]đun|Chủ[ _]đề|MediaWiki|Book|Gadget):/i,
+};
+const isArticleLink = (title, code) => !(NAMESPACES[code] || NAMESPACES.en).test(title) && title !== LANGS[code].mainPage.replace(/ /g, '_');
 const ARTICLE_CSS = `
 :host{display:block}
 .wr-page{max-width:980px;margin:0 auto;padding:28px 36px 240px;font:15px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:#202122;overflow-wrap:break-word}
@@ -613,19 +697,34 @@ figure[typeof~="mw:File"]:not([typeof~="mw:File/Thumb"]):not([typeof~="mw:File/F
 `;
 
 const shadow = $('article').attachShadow({ mode: 'open' });
-shadow.innerHTML = `<style>${ARTICLE_CSS}</style><div class="wr-page"><h1 class="wr-title"></h1><p class="wr-from">From Wikipedia, the free encyclopedia</p><div class="wr-body mw-parser-output"></div><p class="wr-license">Text from Wikipedia, available under the Creative Commons Attribution-ShareAlike 4.0 License.</p></div>`;
+shadow.innerHTML = `<style>${ARTICLE_CSS}</style><div class="wr-page"><h1 class="wr-title"></h1><p class="wr-from" data-role="credit">From Wikipedia, the free encyclopedia</p><div class="wr-body mw-parser-output"></div><p class="wr-license" data-role="license">Text from Wikipedia, available under the Creative Commons Attribution-ShareAlike 4.0 License.</p></div>`;
 const pageEl = shadow.querySelector('.wr-page'), titleEl = shadow.querySelector('.wr-title'), bodyEl = shadow.querySelector('.wr-body');
+
+let lastArtLang = null;
+function applyAttribution() {
+  const code = LANGS[lastArtLang] ? lastArtLang : roomLang();
+  pageEl.lang = LANGS[code].htmlLang;
+  for (const role of ['credit', 'license']) {
+    const el = shadow.querySelector(`[data-role="${role}"]`);
+    el.lang = LANGS[code].htmlLang;
+    el.textContent = t(role);
+  }
+}
+applyAttribution();
 
 function setLoading(on) { $('loadbar').hidden = !on; pageEl.classList.toggle('loading', on); }
 function clearArticle() { titleEl.textContent = ''; bodyEl.textContent = ''; }
 
 function showArticle(art, frag) {
+  const code = art.lang || roomLang();
+  lastArtLang = code;
   const doc = new DOMParser().parseFromString(art.html, 'text/html');
   doc.querySelectorAll('script,link,meta,form,input,button,iframe,object,embed,.mw-editsection,.navbox,.navbox-styles,.ambox,.side-box,.sistersitebox,.authority-control,.portal-bar,.mw-indicators').forEach(n => n.remove());
   doc.querySelectorAll('area').forEach(a => a.removeAttribute('href'));
   for (const el of doc.body.querySelectorAll('*')) {
     for (const at of [...el.attributes]) if (at.name.startsWith('on')) el.removeAttribute(at.name);
   }
+  // links to other articles are the moves of the game; everything else is stripped
   for (const a of doc.querySelectorAll('a')) {
     const href = a.getAttribute('href') || '';
     a.removeAttribute('target');
@@ -636,22 +735,24 @@ function showArticle(art, frag) {
     }
     const m = href.match(/^\/wiki\/([^#?]+)(?:#(.*))?$/);
     if (m) {
-      let t = m[1], f = m[2] || '';
-      try { t = decodeURIComponent(t); f = decodeURIComponent(f); } catch {}
-      if (!NOT_ARTICLE.test(t) && t !== 'Main_Page') {
-        a.dataset.title = t.replace(/_/g, ' ');
-        if (f) a.dataset.frag = f;
+      let title = m[1], target = m[2] || '';
+      try { title = decodeURIComponent(title); target = decodeURIComponent(target); } catch {}
+      if (isArticleLink(title, code)) {
+        a.dataset.title = title.replace(/_/g, ' ');
+        if (target) a.dataset.frag = target;
         a.setAttribute('href', '#');
         continue;
       }
     }
     a.replaceWith(...a.childNodes);          // external, file, red and special links are not playable
   }
-  const abs = v => v.replace(/(^|,\s*)\/\//g, '$1https://').replace(/(^|,\s*)\/(?!\/)/g, '$1https://en.wikipedia.org/');
+  const host = LANGS[code].wikiHost;
+  const abs = v => v.replace(/(^|,\s*)\/\//g, '$1https://').replace(/(^|,\s*)\/(?!\/)/g, `$1https://${host}/`);
   for (const el of doc.querySelectorAll('img,source,video,audio')) {
     for (const at of ['src', 'srcset', 'poster']) { const v = el.getAttribute(at); if (v) el.setAttribute(at, abs(v)); }
     if (el.tagName === 'IMG') el.setAttribute('loading', 'lazy');
   }
+  applyAttribution();
   titleEl.innerHTML = art.display;
   bodyEl.replaceChildren(...doc.body.childNodes);
   $('article').scrollTop = 0;
@@ -674,38 +775,38 @@ shadow.addEventListener('auxclick', onLink);
 function totals(s) {
   const m = new Map();
   for (const h of s.history) for (const r of h.results) {
-    const t = m.get(r.pid) || { pid: r.pid, name: r.name, color: r.color, clicks: 0, secs: 0, score: 0, finishes: 0 };
-    t.name = r.name; t.clicks += r.clicks; t.secs += r.secs; t.score += r.score; t.finishes += r.finished ? 1 : 0;
-    m.set(r.pid, t);
+    const t2 = m.get(r.pid) || { pid: r.pid, name: r.name, color: r.color, clicks: 0, secs: 0, score: 0, finishes: 0 };
+    t2.name = r.name; t2.clicks += r.clicks; t2.secs += r.secs; t2.score += r.score; t2.finishes += r.finished ? 1 : 0;
+    m.set(r.pid, t2);
   }
   return [...m.values()];
 }
 const stat = (value, label, cls = '') => `<div class="stat ${cls}"><b>${value}</b><small>${label}</small></div>`;
-const whoLine = r => `<div class="nmline">${cursor(colorOf(r))}<span>${esc(r.name)}</span>${r.pid === me.pid ? '<span class="you">you</span>' : ''}</div>`;
+const whoLine = r => `<div class="nmline">${cursor(colorOf(r))}<span>${esc(r.name)}</span>${r.pid === me.pid ? `<span class="you">${esc(t('you'))}</span>` : ''}</div>`;
 
 function renderResults(entered) {
   const s = state, h = s.history[s.history.length - 1], n = s.history.length;
-  const tot = new Map(totals(s).map(t => [t.pid, t]));
+  const tot = new Map(totals(s).map(x => [x.pid, x]));
   const last = n >= s.settings.rounds;
-  $('resTitle').textContent = `Round ${n} results`;
+  $('resTitle').textContent = t('roundResults', { n });
   $('resRoute').innerHTML = `<u>${esc(h.start)}</u><span aria-hidden="true">&rarr;</span><mark>${esc(h.target)}</mark>`;
   const body = $('resBody');
   body.classList.toggle('enter', entered);
   body.innerHTML = [...h.results].sort((a, b) => a.score - b.score).map((r, i) => {
-    const path = r.path.map((t, k) => r.finished && k === r.path.length - 1 ? `<mark>${esc(t)}</mark>` : `<u>${esc(t)}</u>`).join('<i>&rarr;</i>');
+    const path = r.path.map((title, k) => r.finished && k === r.path.length - 1 ? `<mark>${esc(title)}</mark>` : `<u>${esc(title)}</u>`).join('<i>&rarr;</i>');
     return `<li class="row" style="--c:${colorOf(r)};--i:${i}">
       <span class="rank">${i + 1}</span>
       <div class="who">${whoLine(r)}<div class="path">${path}</div></div>
-      ${stat(r.clicks, r.clicks === 1 ? 'click' : 'clicks')}
-      ${r.finished ? stat(r.secs.toFixed(1), 'seconds') : stat('<span class="dnf">DNF</span>', 'out of time')}
-      ${stat(fmtScore(r.score), 'points', 'score')}
-      ${stat(fmtScore(tot.get(r.pid).score), 'total so far', 'total')}
+      ${stat(fmtNum(r.clicks), w('click', r.clicks))}
+      ${r.finished ? stat(r.secs.toFixed(1), t('seconds')) : stat(`<span class="dnf">${esc(t('dnf'))}</span>`, t('outOfTime'))}
+      ${stat(fmtScore(r.score), t('points'), 'score')}
+      ${stat(fmtScore(tot.get(r.pid).score), t('totalSoFar'), 'total')}
     </li>`;
   }).join('');
   $('resRule').textContent = ruleText();
   $('nextBtn').hidden = !isHost;
-  $('nextBtn').textContent = last ? 'Show final results' : `Start round ${n + 1}`;
-  $('resWait').textContent = isHost ? '' : `Waiting for ${hostName()} to ${last ? 'show the final results' : 'start the next round'}.`;
+  $('nextBtn').textContent = last ? t('showFinal') : t('startRound', { n: n + 1 });
+  $('resWait').textContent = isHost ? '' : t(last ? 'waitingFinal' : 'waitingNext', { host: hostName() });
 }
 $('nextBtn').addEventListener('click', () => { if (isHost) hostNext(); });
 
@@ -716,24 +817,31 @@ function renderFinal(entered) {
   const byScore = [...all].sort((a, b) => a.score - b.score);
   const best = key => [...all].sort((a, b) => b.finishes - a.finishes || a[key] - b[key])[0];
   const win = byScore[0], fast = best('secs'), few = best('clicks');
-  $('finTitle').textContent = `${win.name} wins!`;
-  $('finSub').textContent = `${fmtScore(win.score)} points over ${plural(n, 'round')}, the lowest total in the room`;
+  $('finTitle').textContent = t('wins', { name: win.name });
+  $('finSub').textContent = t('winsSub', { points: fmtScore(win.score), rounds: numWord(n, 'round') });
   $('finSupers').innerHTML = fast.finishes === 0
-    ? `<div class="award none"><p class="name">Nobody reached a target</p><p class="how">Fastest and fewest clicks go unawarded this game.</p></div>`
-    : `<div class="award"><span class="ico">${BOLT}</span><p class="what">Fastest</p><p class="name">${esc(fast.name)}</p><p class="how">${fast.secs.toFixed(1)} seconds over ${plural(n, 'round')}</p></div>
-       <div class="award"><span class="ico">${cursor('#fff')}</span><p class="what">Fewest clicks</p><p class="name">${esc(few.name)}</p><p class="how">${plural(few.clicks, 'click')} over ${plural(n, 'round')}</p></div>`;
+    ? `<div class="award none"><p class="name">${esc(t('noneTitle'))}</p><p class="how">${esc(t('noneHow'))}</p></div>`
+    : `<div class="award"><span class="ico">${BOLT}</span><p class="what">${esc(t('fastest'))}</p><p class="name">${esc(fast.name)}</p><p class="how">${esc(t('fastestHow', { secs: fast.secs.toFixed(1), n: fmtNum(n), word: w('round', n) }))}</p></div>
+       <div class="award"><span class="ico">${cursor('#fff')}</span><p class="what">${esc(t('fewestClicks'))}</p><p class="name">${esc(few.name)}</p><p class="how">${esc(t('fewestHow', { n: fmtNum(few.clicks), word: w('click', few.clicks), rounds: numWord(n, 'round') }))}</p></div>`;
   const body = $('finBody');
   body.classList.toggle('enter', entered);
-  body.innerHTML = byScore.map((t, i) => `<li class="row" style="--c:${colorOf(t)};--i:${i + 4}">
+  body.innerHTML = byScore.map((x, i) => `<li class="row" style="--c:${colorOf(x)};--i:${i + 4}">
       <span class="rank">${i + 1}</span>
-      <div class="who">${whoLine(t)}</div>
-      ${stat(`${t.finishes}/${n}`, 'finished')}
-      ${stat(t.clicks, t.clicks === 1 ? 'click' : 'clicks')}
-      ${stat(t.secs.toFixed(1), 'seconds')}
-      ${stat(fmtScore(t.score), 'points', 'score')}
+      <div class="who">${whoLine(x)}</div>
+      ${stat(`${x.finishes}/${n}`, t('finished'))}
+      ${stat(fmtNum(x.clicks), w('click', x.clicks))}
+      ${stat(x.secs.toFixed(1), t('seconds'))}
+      ${stat(fmtScore(x.score), t('points'), 'score')}
     </li>`).join('');
   $('finRule').textContent = ruleText();
   $('againBtn').hidden = !isHost;
-  $('finWait').textContent = isHost ? '' : `Waiting for ${hostName()} to start another game.`;
+  $('finWait').textContent = isHost ? '' : t('waitingAgain', { host: hostName() });
 }
 $('againBtn').addEventListener('click', () => { if (isHost) hostPlayAgain(); });
+
+// A host may change their mind between rounds; the round-pair is re-picked in the langchange
+// handler above, so the words on screen and the articles can never disagree.
+document.addEventListener('langpicked', e => onLangChosen(e.detail));
+
+// first paint of the language switch (locked or not) once everything is defined
+paintLangSwitch();
