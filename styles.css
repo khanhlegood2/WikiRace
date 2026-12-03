@@ -66,7 +66,7 @@ mark{background:var(--mark);color:var(--ink);border:3px solid var(--ink);border-
 .enter{width:min(100%,540px);display:grid;gap:18px}
 .ways{display:grid;grid-template-columns:auto auto 1fr;gap:14px;align-items:center}
 .ways .or{color:var(--soft)}
-.join{display:grid;grid-template-columns:1fr auto;gap:10px}
+.join{display:grid;grid-template-columns:1fr auto auto;gap:10px}
 #code{text-transform:uppercase;letter-spacing:.22em;font-weight:700;text-align:center}
 #code::placeholder{letter-spacing:.1em;font-weight:500}
 .err{color:var(--red);font-weight:600;margin:0}
@@ -212,4 +212,33 @@ body.playing .langSwitch{display:none}
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation:none !important;transition:none !important}
   #loadbar::after{width:100%}
+}
+
+/* ---------- QR invite codes ---------- */
+/* One dialog serves every screen: a sticker card with a big, high-contrast code a phone
+   camera can read from a laptop lid at arm's length. */
+#qrDialog{border:0;padding:0;background:transparent;overflow:visible;max-width:min(94vw,560px)}
+#qrDialog::backdrop{background:rgba(13,18,51,.62)}
+.qrCard{position:relative;display:grid;justify-items:center;gap:14px;background:#fff;border:4px solid var(--ink);border-radius:26px;box-shadow:0 10px 0 var(--ink);padding:26px 28px 24px;text-align:center;margin:0}
+.qrCard h2{font:400 clamp(30px,4vw,40px)/1.05 var(--display);color:var(--ink);margin:0}
+.qrClose{position:absolute;top:-16px;right:-16px;width:44px;height:44px;display:grid;place-items:center;background:var(--red);color:#fff;border:3px solid var(--ink);border-radius:99px;box-shadow:0 4px 0 var(--ink);font:700 26px/1 var(--ui);cursor:pointer}
+.qrClose:hover{background:var(--pink)}
+/* the quiet zone lives here, so a phone camera has white around the modules */
+#qrArt{background:#fff;padding:14px;border:3px solid var(--ink);border-radius:16px;line-height:0}
+#qrArt canvas{display:block;max-width:100%;height:auto;image-rendering:pixelated}
+#qrArt:empty{display:none}
+.qrHint{color:var(--soft);font-size:17px;line-height:1.35;margin:0;max-width:34ch}
+.qrHint:empty{display:none}
+.qrCodeLine{margin:0;font-weight:600;color:var(--ink)}
+.qrCodeLine b{display:inline-block;font:700 24px/1.2 var(--ui);letter-spacing:.16em;background:var(--mark);border:3px solid var(--ink);border-radius:10px;padding:1px 10px 1px 13px}
+/* the icon button in the top bar sits between the round pill and End round */
+#gameQrBtn{display:inline-grid;place-items:center;padding:6px 9px}
+.qrIco{width:20px;height:20px;display:block;fill:var(--ink)}
+.qrRim{padding:11px 13px;display:grid;place-items:center}
+.inviteBtns{display:flex;flex-wrap:wrap;gap:12px}
+@media (max-width:860px){
+  #qrArt{padding:10px}
+  .qrCard{padding:22px 18px 20px;gap:12px}
+  .inviteBtns .btn{flex:1 1 auto}
+  .join{gap:8px}
 }

@@ -48,6 +48,11 @@ WikiRace is a static site: plain HTML, CSS and JavaScript with no build step and
 | `pool.js` | The English article pool |
 | `pool.vi.js` | The Vietnamese article pool |
 | `i18n.js` | Every word in English and Vietnamese, and the language switch |
+| `qr.js` | The QR encoder and the scan panel behind every screen's QR button |
+
+### Joining by QR code
+
+Every screen has a **QR code** button (home, waiting room, race, results and the final board). It opens a panel with the room's invite link as a QR code, so someone at the table can point a phone camera at the screen and join without typing a code. The code is drawn by [`qr.js`](qr.js), a small self-contained encoder (byte mode, error correction level L, versions 1–10 — plenty for any invite link), so the page keeps loading no libraries. A scanned link carries both the room code and the room's language, and the phone opens the game with the code already filled in.
 
 ## Run it yourself
 

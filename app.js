@@ -360,10 +360,6 @@ $('enter').addEventListener('submit', e => {
 });
 
 $('name').value = store.get('localStorage', 'wr-name') || '';
-{
-  const room = (new URLSearchParams(location.search).get('room') || '').toUpperCase();
-  if (/^[A-Z]{4}$/.test(room)) $('code').value = room;
-}
 window.addEventListener('beforeunload', e => { if (isHost && state && state.players.length > 1) { e.preventDefault(); e.returnValue = ''; } });
 
 // =====================================================================
@@ -484,11 +480,30 @@ function settingsChanged() {
 }
 for (const id of ['setRounds', 'setLimit', 'setFactor']) $(id).addEventListener('change', settingsChanged);
 $('startBtn').addEventListener('click', () => { if (isHost) hostStartRound(); });
+// The invite link and the QR code must always agree, so both come from QR.linkFor().
+const inviteLink = () => QR.linkFor(state.code, state.lang);
 $('copyBtn').addEventListener('click', async () => {
-  const link = location.href.split(/[?#]/)[0] + '?room=' + state.code;
+  const link = inviteLink();
   try { await navigator.clipboard.writeText(link); toast(t('inviteCopied')); }
   catch { toast(t('copyManual', { link })); }
 });
+
+// ---------- QR codes: the same invite, big enough for a phone across the table ----------
+const qr = QR.init({
+  // The room on screen, or — before a room exists — the code already typed or scanned into the form.
+  getCode: () => (state && state.code) || QR.codeFrom('?room=' + $('code').value),
+  getLang: () => roomLang(),
+  t,
+  screen: () => (state ? (state.phase === 'playing' ? 'game' : state.phase) : 'home'),
+});
+for (const id of ['homeQrBtn', 'lobbyQrBtn', 'gameQrBtn', 'resQrBtn', 'finQrBtn']) {
+  $(id).addEventListener('click', () => qr.open());
+}
+// A room code typed by hand and a scanned link share one rule, so they can never disagree.
+{
+  const code = QR.codeFrom(location.search);
+  if (code) $('code').value = code;
+}
 
 // ---------- the race ----------
 let localRound = 0, t0 = 0, my = null, busy = false, tickId = 0, lastCd = null;
@@ -842,6 +857,7 @@ $('againBtn').addEventListener('click', () => { if (isHost) hostPlayAgain(); });
 // A host may change their mind between rounds; the round-pair is re-picked in the langchange
 // handler above, so the words on screen and the articles can never disagree.
 document.addEventListener('langpicked', e => onLangChosen(e.detail));
+document.addEventListener('langchange', () => qr.refresh());
 
 // first paint of the language switch (locked or not) once everything is defined
 paintLangSwitch();
