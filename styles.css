@@ -30,9 +30,15 @@ body.playing #wall{display:none}
 
 /* ---------- shared pieces ---------- */
 .screen{position:relative;z-index:1;min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:44px 24px 80px}
-.logo{font:400 clamp(76px,11vw,156px)/.95 var(--display);color:#fff;margin:0;position:relative;display:inline-block;text-shadow:var(--sticker);transform:rotate(-3deg);letter-spacing:.01em}
-.logo::after{content:"";position:absolute;left:1%;right:1%;bottom:-.17em;height:.1em;background:var(--mark);border:.022em solid var(--ink);border-radius:99px;box-shadow:0 .04em 0 var(--ink)}
-.logo.sm{font-size:44px;align-self:flex-start;margin-bottom:8px}
+.logo{font:400 clamp(58px,8.6vw,124px)/.86 var(--display);color:#fff;margin:0;position:relative;display:inline-block;text-shadow:var(--sticker);transform:rotate(-3deg);letter-spacing:.01em;text-align:center}
+/* The name is two words on two lines: "Game9K" then "WikiRace", each fitting a phone held upright. */
+.logo .b,.logo .r{display:block}
+.logo .b{font-size:.62em}
+.logo .r{font-size:1em}
+.logo::after{content:"";position:absolute;left:6%;right:6%;bottom:-.14em;height:.085em;background:var(--mark);border:.02em solid var(--ink);border-radius:99px;box-shadow:0 .035em 0 var(--ink)}
+.logo.sm{font-size:40px;line-height:.92;align-self:flex-start;margin-bottom:8px}
+.logo.sm .b{font-size:1em}
+.logo.sm::after{bottom:-.1em}
 .logoCur{position:absolute;right:-.34em;bottom:-.42em;width:.5em;height:.5em;overflow:visible;animation:tap 1.5s .35s cubic-bezier(.2,.9,.3,1) backwards}
 @keyframes tap{0%{transform:translate(1.1em,.9em)}55%{transform:none}68%{transform:scale(.8)}82%{transform:none}}
 .title{font:400 clamp(46px,6vw,84px)/1 var(--display);color:#fff;text-shadow:var(--sticker);margin:26px 0 0;text-align:center}
@@ -130,7 +136,8 @@ mark{background:var(--mark);color:var(--ink);border:3px solid var(--ink);border-
 /* ---------- the race ---------- */
 #game{height:100vh;display:grid;grid-template-rows:auto 1fr;background:#fff;position:relative;z-index:1}
 .bar{background:var(--ink);color:#fff;display:flex;align-items:center;gap:22px;padding:9px 20px;position:relative}
-.bar .brand{font:400 26px/1 var(--display);color:#fff;white-space:nowrap}
+.bar .brand{font:400 26px/.82 var(--display);color:#fff;white-space:nowrap;display:grid;text-align:center}
+.bar .brand .b{font-size:.7em}
 .bar .route{flex:1;min-width:0;display:flex;align-items:center;justify-content:center;gap:12px;font-size:21px;font-weight:600}
 .bar .route u{text-underline-offset:4px;text-decoration-thickness:2px}
 .bar mark{border-color:#000}
@@ -242,6 +249,23 @@ body.playing .langSwitch{display:none}
   .inviteBtns .btn{flex:1 1 auto}
   .join{gap:8px}
 }
+
+/* ---------- what the room may use (the host's switches) ---------- */
+/* A pair of plain lines in the settings card: the host flips them, everyone else reads them as the
+   room's rules. No new colours or shapes: a checkbox drawn like the other controls. */
+.allow{display:grid;gap:10px;border-top:2px dashed #c6cdea;padding-top:16px}
+.allowHead{font:600 17px/1.2 var(--ui);margin:0;color:var(--ink)}
+.allowRow{display:flex;gap:10px;align-items:flex-start;cursor:pointer}
+.allowRow input{flex:none;width:22px;height:22px;margin:1px 0 0;accent-color:var(--mark);cursor:pointer}
+.allowRow input:disabled{cursor:default}
+.allowRow span{display:grid;gap:1px;font-weight:600}
+.allowRow small{font-weight:500;color:var(--soft);font-size:13px;line-height:1.3}
+.allowRow.on b{color:var(--ink)}
+.allowRow:not(.on) b{color:var(--soft);text-decoration:line-through}
+.allow .hint{font-size:14px}
+#allowWait{margin:0;color:var(--red);font-weight:600}
+/* the highlight button in the race bar reads as a pencil, like the camera reads as a camera */
+#hiBtnGame{padding:6px 10px;font-size:19px;line-height:1}
 
 /* ---------- camera and microphone ---------- */
 /* Two small buttons wherever a room is on screen; the camera one is lit when yours is on. */

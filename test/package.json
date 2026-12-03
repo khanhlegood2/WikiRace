@@ -1,0 +1,11 @@
+{
+  "name": "wikirace-tests",
+  "private": true,
+  "description": "Browser-level tests for Game9KWikiRace: jsdom plus a fake PeerJS network.",
+  "scripts": {
+    "test": "node run.js"
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0"
+  }
+}

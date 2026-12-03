@@ -304,8 +304,15 @@ const QR = (() => {
   };
 
   // One room-code rule for the whole app: exactly four letters A-Z.
+  // What room a link points at: a bare query ("?room=ABCD&lang=en"), or a whole invite link copied
+  // from the address bar ("https://host/path/?room=ABCD"). A phone that scans the code opens the
+  // whole link, so both forms have to give the same answer.
   const codeFrom = search => {
-    const room = (new URLSearchParams(search || '').get('room') || '').toUpperCase();
+    let query = String(search || '');
+    const mark = query.indexOf('?');
+    if (mark >= 0) query = query.slice(mark + 1);
+    if (query.startsWith('http')) query = '';
+    const room = (new URLSearchParams(query).get('room') || '').toUpperCase();
     return /^[A-Z]{4}$/.test(room) ? room : '';
   };
 
