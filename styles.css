@@ -3,11 +3,16 @@
   --soft:#5a6190; --visited:#8b3fe0; --mark:#ffdd33; --pink:#ff5a8a; --green:#1fcf7a; --red:#f03e3e;
   --display:'Lilita One','Fredoka',system-ui,sans-serif;
   --ui:'Fredoka',system-ui,-apple-system,'Segoe UI',sans-serif;
+  /* Vietnamese needs its own stack: Lilita One and Fredoka have no Vietnamese glyphs,
+     Baloo 2 does, and keeps the same round, bouncy look. */
+  --display-vi:'Baloo 2','Lilita One','Fredoka',system-ui,sans-serif;
+  --ui-vi:'Baloo 2','Fredoka',system-ui,-apple-system,'Segoe UI',sans-serif;
   /* chunky sticker lettering: ink outline plus a hard drop, sized in em so it scales */
   --sticker:.022em 0 0 var(--ink),-.022em 0 0 var(--ink),0 .022em 0 var(--ink),0 -.022em 0 var(--ink),
     .016em .016em 0 var(--ink),-.016em .016em 0 var(--ink),.016em -.016em 0 var(--ink),-.016em -.016em 0 var(--ink),
     0 .075em 0 var(--ink),.022em .075em 0 var(--ink),-.022em .075em 0 var(--ink);
 }
+body[data-lang="vi"]{--display:var(--display-vi);--ui:var(--ui-vi)}
 *{box-sizing:border-box}
 [hidden]{display:none !important}
 html,body{min-height:100%;margin:0}
@@ -147,6 +152,7 @@ mark{background:var(--mark);color:var(--ink);border:3px solid var(--ink);border-
 #hudPlayers li.done .n{color:#d3b7ff;text-decoration:underline;text-underline-offset:3px}
 #hudPlayers li.done .c{background:var(--green);color:var(--ink)}
 #hudPlayers li.off .n{opacity:.5}
+#hudPlayers .away{opacity:.75;font-size:.9em}
 #banner{position:fixed;left:50%;top:74px;translate:-50% 0;background:var(--mark);color:var(--ink);border:3px solid var(--ink);border-radius:16px;box-shadow:0 6px 0 var(--ink);padding:12px 24px;font-weight:600;font-size:20px;max-width:min(92vw,700px);z-index:6;text-align:center;animation:pop .45s backwards}
 
 #countdown{position:fixed;inset:0;background:var(--blue);color:#fff;z-index:10;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:34px;padding:32px;overflow:hidden}
@@ -170,8 +176,17 @@ mark{background:var(--mark);color:var(--ink);border:3px solid var(--ink);border-
 /* ---------- little things ---------- */
 #toast{position:fixed;left:50%;bottom:26px;translate:-50% 0;background:var(--ink);color:#fff;border:3px solid #fff;padding:10px 20px;border-radius:99px;z-index:20;max-width:min(86vw,560px);font-weight:600;text-align:center}
 #offline{position:fixed;top:0;left:0;right:0;background:var(--red);color:#fff;text-align:center;padding:8px 16px;font-weight:600;z-index:30}
+body.playing .langSwitch{display:none}
 #mute{position:fixed;left:16px;bottom:16px;z-index:15;font:600 14px var(--ui);background:var(--ink);color:#fff;border:2px solid #fff;border-radius:99px;padding:5px 14px;cursor:pointer;opacity:.85}
 #mute:hover{opacity:1}
+/* two-option language switch: the checked side is yellow */
+.langSwitch{position:fixed;right:16px;bottom:16px;z-index:15;display:flex;gap:4px;padding:4px;background:var(--ink);border:2px solid #fff;border-radius:99px;box-shadow:0 4px 0 rgba(13,18,51,.35)}
+.langSwitch button{font:600 14px/1 var(--ui);background:transparent;color:#fff;border:0;border-radius:99px;padding:7px 13px;cursor:pointer;opacity:.7;white-space:nowrap}
+.langSwitch button:hover{opacity:1}
+.langSwitch button.on{background:var(--mark);color:var(--ink);opacity:1;box-shadow:0 2px 0 var(--ink)}
+.langSwitch.locked{opacity:.55}
+.langSwitch.locked button:not(.on){opacity:.45}
+.langSwitch .short{display:none}
 .confetti{position:fixed;inset:0;pointer-events:none;z-index:50;overflow:hidden}
 .confetti i{position:absolute;top:-28px;border:2px solid var(--ink);border-radius:3px;animation:fall linear forwards}
 @keyframes fall{to{transform:translate(var(--sway),112vh) rotate(var(--rot))}}
@@ -188,6 +203,11 @@ mark{background:var(--mark);color:var(--ink);border:3px solid var(--ink);border-
   .cdCard{max-width:86vw}
   #hud{width:236px;right:10px;bottom:10px}
   .bar .brand{display:none}
+  body.playing #mute{display:none}
+  .langSwitch{padding:3px}
+  .langSwitch button{padding:6px 10px}
+  .langSwitch .full{display:none}
+  .langSwitch .short{display:inline}
 }
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation:none !important;transition:none !important}
