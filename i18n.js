@@ -5,7 +5,6 @@ const LANGS = {
   en: { label: 'English', short: 'EN', htmlLang: 'en', wiki: 'en', wikiHost: 'en.wikipedia.org', mainPage: 'Main Page', title: 'WikiRace', desc: 'A party game for desktop browsers. Race your friends from one Wikipedia article to another using only the links.' },
   vi: { label: 'Tiếng Việt', short: 'VI', htmlLang: 'vi', wiki: 'vi', wikiHost: 'vi.wikipedia.org', mainPage: 'Trang Chính', title: 'WikiRace – Đua Wiki', desc: 'Trò chơi đua chữ cho trình duyệt máy tính. Đua cùng bạn bè từ bài viết Wikipedia này sang bài khác, chỉ dùng các liên kết.' },
 };
-const LANG_CODES = Object.keys(LANGS);
 
 // {name}-style placeholders are filled in by t(). Words that change form with a number
 // get a singular and a plural key ('click' / 'clicks') and are picked with w().
@@ -29,7 +28,6 @@ const STRINGS = {
     theHost: 'the host',
     you: 'you',
     settings: 'Game settings',
-    roundsLabel: 'Rounds',
     timeLimit: 'Time limit per round',
     pointsPerSecond: 'Points per second',
     min1: '1 minute',
@@ -130,7 +128,6 @@ const STRINGS = {
     theHost: 'chủ phòng',
     you: 'bạn',
     settings: 'Cài đặt trận đấu',
-    roundsLabel: 'Số vòng',
     timeLimit: 'Thời gian mỗi vòng',
     pointsPerSecond: 'Điểm mỗi giây',
     min1: '1 phút',
