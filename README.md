@@ -38,6 +38,7 @@ A player who joins while a round is already running starts on the same article a
 Game9KWikiRace is a static site: plain HTML, CSS and JavaScript with no build step and no server of its own.
 
 - **Rooms** use [PeerJS](https://peerjs.com/) (WebRTC). The host's tab holds the game state and sends it to every guest. PeerJS's free public broker is only used to introduce the browsers to each other.
+- **The room outlives its host.** Every tab keeps a copy of the game, so when the host's tab closes or reloads, the player who joined first takes the room over with the round, the scores and the clock exactly as they were, and everyone else reconnects to them. A host's name can stay reserved for a while after the tab is gone, so the room also has backup names (`CODE_2`, `CODE_3`, up to `CODE_4`): whoever takes over uses the first free one, and everyone else joins by walking the names in order. The room code on screen never changes.
 - **Articles** come from Wikipedia's public API (`action=parse`) and are rendered inside the page, so every link click can be counted. Only links to other articles are clickable.
 - **The pool** of English start and target articles lives in [`pool.js`](pool.js); the Vietnamese one lives in [`pool.vi.js`](pool.vi.js). Add any exact article title to either (not a redirect or a disambiguation page). The Vietnamese list does not need to match the English one entry for entry: when a concept has no Vietnamese article, its title is simply left out.
 - **Words** for both languages live in [`i18n.js`](i18n.js). Each screen asks for its copy with `t('key')`; a missing Vietnamese key falls back to English.
@@ -51,10 +52,31 @@ Game9KWikiRace is a static site: plain HTML, CSS and JavaScript with no build st
 | `pool.vi.js` | The Vietnamese article pool |
 | `i18n.js` | Every word in English and Vietnamese, and the language switch |
 | `qr.js` | The QR encoder and the scan panel behind every screen's QR button |
+| `relay.js` | Where the TURN relay credentials come from (optional) |
+| `api/turn.js` | A small serverless function that hands out those credentials |
 
 ### Joining by QR code
 
 Every screen has a **QR code** button (home, waiting room, race, results and the final board). It opens a panel with the room's invite link as a QR code, so someone at the table can point a phone camera at the screen and join without typing a code. The code is drawn by [`qr.js`](qr.js), a small self-contained encoder (byte mode, error correction level L, versions 1–10 — plenty for any invite link), so the page keeps loading no libraries. A scanned link carries both the room code and the room's language, and the phone opens the game with the code already filled in.
+
+### When the network is strict: a TURN relay
+
+Connections go straight between browsers, which most home and mobile networks allow. A strict office or school network may not, and then players cannot reach each other at all. A TURN relay solves that by passing the connection through a server both sides can reach.
+
+Game9KWikiRace ships with a public STUN server only, which is enough almost everywhere. To add a relay, point [`relay.js`](relay.js) at something that returns ICE servers:
+
+```js
+// relay.js
+window.GAME9K_RELAY = { turnCredentialsUrl: '/api/turn' };
+```
+
+The endpoint must answer with an array in the browser's own shape, for example:
+
+```json
+[{ "urls": "turn:relay.example.com:3478", "username": "u", "credential": "c" }]
+```
+
+A missing or slow relay never blocks a join: the game asks once, waits at most 2.5 seconds, and carries on with STUN alone. `api/turn.js` is a ready-made endpoint for [Vercel](https://vercel.com/) backed by [Metered](https://www.metered.ca/)'s Open Relay; set `METERED_API_KEY` (and optionally `METERED_APP`) in the project's environment and deploy. With no key it answers with an empty list, so the site works unchanged. On GitHub Pages, where there is no serverless function, set `turnCredentialsUrl` to any other host that can produce the same JSON.
 
 ## Run it yourself
 
@@ -68,8 +90,8 @@ To host your own copy, fork the repo and turn on GitHub Pages for the `main` bra
 
 ## Good to know
 
-- If the host closes or reloads their tab, the room ends.
-- Connections go directly between browsers. Some strict office or school networks block that.
+- If the host closes or reloads their tab, the room carries on: the next player in line takes it over and everyone reconnects, with the game where it was. Players who joined after the host left keep the same room code. If nobody is left the room is gone, as usual.
+- Connections go directly between browsers. Some strict office or school networks block that; see [a TURN relay](#when-the-network-is-strict-a-turn-relay).
 - Wikipedia limits bursts of requests from one network. The game waits and retries, but a big group on the same Wi-Fi may see slower article loads.
 - Built for desktop. It works on a phone, but the articles are easier to read on a big screen.
 
