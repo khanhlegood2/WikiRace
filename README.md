@@ -59,6 +59,12 @@ Game9KWikiRace is a static site: plain HTML, CSS and JavaScript with no build st
 
 Every screen has a **QR code** button (home, waiting room, race, results and the final board). It opens a panel with the room's invite link as a QR code, so someone at the table can point a phone camera at the screen and join without typing a code. The code is drawn by [`qr.js`](qr.js), a small self-contained encoder (byte mode, error correction level L, versions 1–10 — plenty for any invite link), so the page keeps loading no libraries. A scanned link carries both the room code and the room's language, and the phone opens the game with the code already filled in.
 
+### Camera and microphone
+
+Any player can turn on their camera and microphone while in a room: the buttons sit in the waiting room and in the race bar. It is **off by default** — the browser is only asked for the camera when the button is pressed, and a player who never presses it is never on screen.
+
+Media goes straight from browser to browser, separately from the game's data channel: every tab calls every other tab, so two people seeing each other is one call each way. A face is drawn only for players whose camera is actually on, and turning the camera off stops the tracks (the browser's camera light goes out) and hangs every call up. Media needs the same network access as the game itself, so [a TURN relay](#when-the-network-is-strict-a-turn-relay) is what helps a strict office network see faces as well as take part.
+
 ### When the network is strict: a TURN relay
 
 Connections go straight between browsers, which most home and mobile networks allow. A strict office or school network may not, and then players cannot reach each other at all. A TURN relay solves that by passing the connection through a server both sides can reach.

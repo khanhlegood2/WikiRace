@@ -67,7 +67,9 @@ const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').match
 const minLabel = limit => { const m = Math.round(limit / 60), key = `min${m}`, s = t(key); return s === key ? `${fmtNum(m)} ${w('minute', m)}` : s; };
 
 // ---------- identity ----------
-const me = { pid: store.get('sessionStorage', 'wr-pid') || '', name: '' };
+// `peerId` is filled in when this tab's PeerJS peer opens; the room keeps a copy of it so calls
+// can go straight from one player to another.
+const me = { pid: store.get('sessionStorage', 'wr-pid') || '', name: '', peerId: '' };
 if (!me.pid) { me.pid = Math.random().toString(36).slice(2, 12) + Date.now().toString(36); store.set('sessionStorage', 'wr-pid', me.pid); }
 
 let peer = null, isHost = false, state = null;
@@ -160,7 +162,154 @@ function newPlayer(pid, name, host) {
   let color = 0; while (taken.has(color) && color < COLORS.length - 1) color++;
   // `since` is the round a player is scored from, and only hostStartRound moves it. Anyone joining
   // after that round has begun has it behind them: this round does not score them, the next one does.
-  return { pid, name, host, color, connected: true, clicks: 0, path: [], finished: false, timeMs: null, since: state.round };
+  // `peerId` is the signalling name this player's tab answers on, so calls can go straight to them
+  // without routing media through the host; `cam` says whether they have media switched on.
+  return { pid, name, host, color, peerId: '', cam: false, connected: true, clicks: 0, path: [], finished: false, timeMs: null, since: state.round };
+}
+
+// ---------- camera and microphone ----------
+// Media does not travel over the game's own data channel. Every tab with a person in the room dials
+// every other tab (peer.call), and every tab answers whatever comes in (peer.on('call')). A call
+// carries the caller's picture to the person who answers, so two people seeing each other means one
+// call each way. The room's state only says who has a camera on; the calls carry the pictures.
+// Off by default: the browser is asked for the camera only when a player presses the button.
+let localStream = null, callsOffered = new Map(), callsAnswered = new Set(), callStreams = new Map();
+
+const roomPeers = () => (state ? state.players.filter(p => p.pid !== me.pid && p.peerId) : []);
+
+// Ask the browser for camera and microphone. Called only from the button, never on arrival.
+async function startMedia() {
+  if (localStream) return true;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { toast(t('camUnsupported')); return false; }
+  try {
+    localStream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 320 }, height: { ideal: 240 } },
+      audio: { echoCancellation: true, noiseSuppression: true },
+    });
+  } catch (err) {
+    // Denied, no camera, or a device already in use: all worth the same plain sentence.
+    toast(err && err.name === 'NotAllowedError' ? t('camDenied') : t('camFailed'), 6000);
+    return false;
+  }
+  return true;
+}
+
+// Give the camera back: stop the tracks (the browser's camera light must go out) and hang up every
+// call in both directions.
+function stopMedia() {
+  for (const [, call] of callsOffered) { try { call.close(); } catch {} }
+  callsOffered.clear();
+  for (const call of callsAnswered) { try { call.close(); } catch {} }
+  callsAnswered.clear();
+  if (localStream) { for (const track of localStream.getTracks()) { try { track.stop(); } catch {} } }
+  localStream = null;
+  callStreams.clear();
+  paintCallTiles();
+}
+
+// Our side changed (camera on or off, or the room changed): redraw, tell the room, and make or
+// break the calls that should or should not exist now.
+function syncCam() {
+  const own = state && state.players.find(p => p.pid === me.pid);
+  if (own) {
+    const want = !!localStream;
+    const peerId = me.peerId || '';
+    // The host holds the room's copy of this; a guest asks the host to write it. Our own local edit
+    // does not count: otherwise a guest would think the room already knew.
+    if (isHost) {
+      if (own.cam !== want || (want && own.peerId !== peerId)) {
+        own.cam = want;
+        if (peerId) own.peerId = peerId;
+        broadcast();
+      }
+    } else if (own.cam !== want || (want && own.peerId !== peerId)) {
+      send({ t: 'media', cam: want, peerId });
+    }
+  }
+  callEveryone();
+  paintCallTiles();
+}
+
+// Dial every other tab. A call is how the caller's picture reaches the callee, so every tab dials,
+// camera or not: the answer is also how the callee's picture comes back.
+function callEveryone() {
+  const want = new Map(roomPeers().map(p => [p.peerId, p]));
+  for (const [peerId, call] of [...callsOffered]) {
+    // A call carries whatever stream it was opened with. If ours had no camera then, that call can
+    // never show our face: it is replaced by a fresh one now that there is something to send.
+    const p = want.get(peerId);
+    const stale = call.closed || (!!localStream && !call.sentStream) || (!!p && !!p.cam !== !!call.toCam);
+    if (!want.has(peerId) || stale) { try { call.close(); } catch {} callsOffered.delete(peerId); }
+  }
+  if (!peer || peer.destroyed || !peer.open) return;
+  for (const [peerId, p] of want) {
+    if (callsOffered.has(peerId)) continue;
+    try {
+      const call = peer.call(peerId, localStream || undefined);
+      // Their answer can only carry a picture if they had a camera on when the call arrived. If
+      // they switched on afterwards, the room's flag says so, and this call is replaced then.
+      if (call) { call.sentStream = localStream || null; call.toCam = !!p.cam; callsOffered.set(peerId, call); watchCall(call); }
+    } catch (err) { console.info('video call failed', peerId, err && err.message); }
+  }
+}
+
+// Our own call: the answer brings the other person's picture here.
+function watchCall(call) {
+  call.on('stream', stream => paintCallTiles(stream, call.peer));
+  const gone = () => { for (const [id, c] of callsOffered) if (c === call) callsOffered.delete(id); paintCallTiles(); };
+  call.on('close', gone);
+  call.on('error', gone);
+}
+
+// Somebody is calling us: answer, with our camera if it is on. Their picture arrives either way.
+function answerCall(call) {
+  callsAnswered.add(call);
+  call.on('stream', stream => paintCallTiles(stream, call.peer));
+  call.on('close', () => { callsAnswered.delete(call); paintCallTiles(); });
+  call.on('error', () => { callsAnswered.delete(call); paintCallTiles(); });
+  try { call.answer(localStream || undefined); } catch (err) { console.info('answering a call failed', err && err.message); }
+  paintCallTiles();
+}
+
+// Every peer, host or guest, can be called: a tab that inherits a room must take calls too.
+function wireMedia(p) {
+  p.on('call', answerCall);
+}
+
+// The strip of faces. A tile exists for someone whose picture we actually have; our own picture is
+// local, so it needs no call. Nobody's face is drawn twice, and nobody's is drawn without a stream.
+function paintCallTiles(stream, peerId) {
+  if (stream && peerId) callStreams.set(peerId, stream);
+  // The waiting room and the race each have their own strip: draw into the one on screen.
+  const wrap = (state && state.phase === 'playing') ? $('raceCams') : $('lobbyCams');
+  if (!wrap) return;
+  const other = wrap.id === 'raceCams' ? $('lobbyCams') : $('raceCams');
+  if (other) { other.hidden = true; other.textContent = ''; }
+  // Faces we can draw: everyone in the room but us whose picture has arrived. Only while our own
+  // camera is on: the room shows a face to someone only once they are showing theirs.
+  const list = localStream ? roomPeers().filter(p => callStreams.has(p.peerId)) : [];
+  for (const k of [...callStreams.keys()]) if (!roomPeers().some(p => p.peerId === k)) callStreams.delete(k);
+  wrap.hidden = !localStream && !list.length;
+  const keep = new Map([...wrap.children].map(el => [el.dataset.k, el]));
+  let i = 0;
+  const place = (key, name, src, mine) => {
+    let card = keep.get(key);
+    if (card) keep.delete(key);
+    else {
+      card = document.createElement('figure');
+      card.className = 'cam' + (mine ? ' own' : '');
+      card.dataset.k = key;
+      card.innerHTML = `<video autoplay playsinline${mine ? ' muted' : ''}></video><figcaption></figcaption>`;
+    }
+    card.querySelector('figcaption').textContent = name;
+    const video = card.querySelector('video');
+    if (video.srcObject !== src) { video.srcObject = src; if (video.play) video.play().catch(() => {}); }
+    if (wrap.children[i] !== card) wrap.insertBefore(card, wrap.children[i] || null);
+    i++;
+  };
+  if (localStream) place('me', t('camYou'), localStream, true);
+  for (const p of list) place(p.peerId, p.name, callStreams.get(p.peerId), false);
+  for (const el of keep.values()) el.remove();
 }
 function uniqueName(name) {
   let n = name, i = 2;
@@ -182,6 +331,7 @@ function hostCreate() {
     openHost(1);
   });
 }
+
 
 // Open the room under NAME, or NAME_2/NAME_3… when a crashed host still holds NAME.
 function openHost(slot) {
@@ -209,6 +359,8 @@ function openHost(slot) {
       for (const x of state.players) x.host = x.pid === me.pid;
     }
     wireHostPeer(p);
+    wireMedia(p);
+    claimPeerId(p.id);
     offline('');
     broadcast();
   });
@@ -246,6 +398,7 @@ function hostJoin(conn, msg) {
     if (state.phase !== 'lobby') late = true;
     p.since = state.phase === 'results' ? state.round - 1 : state.round;
     p.host = false;
+    p.peerId = String(msg.peerId || '').slice(0, 64);
     state.players.push(p);
   } else {
     const old = conns.get(pid);
@@ -273,7 +426,15 @@ function hostDrop(conn) {
 
 function hostHandle(pid, msg) {
   const p = state.players.find(x => x.pid === pid);
-  if (!p || state.phase !== 'playing' || p.finished || msg.round !== state.round) return;
+  if (!p) return;
+  // Camera flags are not part of the race: they change whenever a player likes, in any phase.
+  if (msg.t === 'media') {
+    p.cam = !!msg.cam;
+    if (msg.peerId) p.peerId = String(msg.peerId).slice(0, 64);
+    broadcast();
+    return;
+  }
+  if (state.phase !== 'playing' || p.finished || msg.round !== state.round) return;
   if (msg.t === 'progress' || msg.t === 'finish') {
     p.clicks = Math.max(0, msg.clicks | 0);
     p.path = cleanPath(msg.path);
@@ -283,6 +444,25 @@ function hostHandle(pid, msg) {
     }
     broadcast();
     if (p.finished) hostCheckDone();
+  }
+}
+
+// The tab's own signalling name, kept in the room so everyone can call it directly.
+function claimPeerId(id) {
+  if (!id) return;
+  me.peerId = String(id);
+  if (!state) return;
+  // A name belongs to one player only. Taking one over (a player who inherits the room re-opens it
+  // under her own name) must clear it from anyone the state still has on it, or a call would go to
+  // the player who left instead of to her.
+  let mine = null;
+  for (const p of state.players) {
+    if (p.peerId === me.peerId && p.pid !== me.pid) p.peerId = '';
+    if (p.pid === me.pid) mine = p;
+  }
+  if (mine && (mine.peerId !== me.peerId || !mine.cam === !localStream)) {
+    mine.peerId = me.peerId;
+    if (isHost) broadcast();
   }
 }
 
@@ -378,6 +558,7 @@ let joinSlot = 1, joinDeadline = 0, leftRoom = false;
 function leaveRoom() {
   leftRoom = true;
   rejected = true;
+  stopMedia();
   clearTimeout(reconnectTimer); reconnectTimer = 0;
   if (hostConn) { try { hostConn.close(); } catch {} }
   hostConn = null;
@@ -410,6 +591,8 @@ function claimRoom(slot = 1) {
     const own = state.players.find(x => x.pid === me.pid);
     if (own) own.connected = true;
     wireHostPeer(p);
+    wireMedia(p);
+    claimPeerId(p.id);
     offline('');
     // A round that was running keeps running for everyone already in it: their clocks are local,
     // and the deadline is put back in place from the time that is left.
@@ -466,6 +649,8 @@ function guestPeer() {
   if (peer && !peer.destroyed) return peer;
   const p = new Peer(peerOptions());
   peer = p;
+  p.on('open', id => claimPeerId(id));
+  wireMedia(p);
   p.on('disconnected', () => { if (peer === p && !p.destroyed) p.reconnect(); });
   p.on('error', err => {
     if (peer !== p) return;
@@ -494,7 +679,7 @@ function trySlot(slot, done) {
       done(res);
     };
     const timer = setTimeout(() => { try { conn.close(); } catch {} finish({ miss: true }); }, 7000);
-    conn.on('open', () => { clearTimeout(timer); conn.send({ t: 'join', pid: me.pid, name: me.name }); });
+    conn.on('open', () => { clearTimeout(timer); conn.send({ t: 'join', pid: me.pid, name: me.name, peerId: me.peerId || '' }); });
     conn.on('data', msg => {
       if (!msg || typeof msg !== 'object') return;
       // The channel outlives the join: every later state broadcast arrives here too.
@@ -668,6 +853,8 @@ let seen = { phase: null, round: 0, lang: null, pids: new Set(), done: new Set()
 
 function onState(s) {
   state = s;
+  // Every fresh state may have changed who has a camera on, and who is reachable where.
+  syncCam();
   // The room's language wins on every screen; setLang() redraws, so nothing else is done in this call.
   if (s.lang && LANGS[s.lang] && s.lang !== lang) { setLang(s.lang); return; }
   const entered = seen.phase !== s.phase || seen.round !== s.round;
@@ -690,6 +877,8 @@ function onState(s) {
   else if (s.phase === 'playing') renderGame();
   else if (s.phase === 'results') renderResults(entered);
   else renderFinal(entered);
+  // The camera controls belong to every screen inside a room, not just the ones that redraw tiles.
+  paintCamButtons();
   show(s.phase === 'playing' ? 'game' : s.phase);
   paintLangSwitch();
   if (entered && s.phase !== 'playing') { window.scrollTo(0, 0); if (Date.now() - langToastAt > 1500) $('toast').hidden = true; }
@@ -763,6 +952,7 @@ function renderLobby() {
   $('lobbyWait').textContent = isHost
     ? (s.players.length === 1 ? t('startAlone') : '')
     : t('waitingStart', { host: hostName() });
+  paintCallTiles();
 }
 function settingsChanged() {
   if (!isHost || !state) return;
@@ -875,7 +1065,51 @@ function renderGame() {
     const away = p.connected ? '' : ` <span class="away">(${esc(t('away'))})</span>`;
     return `<li class="${mine ? 'me ' : ''}${done ? 'done ' : ''}${p.connected ? '' : 'off'}"><span class="n">${cursor(colorOf(p))}<span>${esc(p.name)}${away}</span></span><span class="c">${right}</span></li>`;
   }).join('');
+  // Faces stay on screen through the race, in the small strip over the article.
+  paintCallTiles();
+  paintCamButtons();
 }
+
+// ---------- camera and microphone: the controls ----------
+// The button pair sits in the waiting room and in the race bar; both show the same state.
+function paintCamButtons() {
+  const on = !!localStream;
+  const micOn = on && localStream.getAudioTracks().every(t => t.enabled !== false);
+  for (const id of ['camBtnLobby', 'camBtnGame']) {
+    const el = $(id); if (!el) continue;
+    el.setAttribute('aria-pressed', String(on));
+    el.classList.toggle('off', !on);
+    el.title = on ? t('camOn') : t('camOff');
+    el.setAttribute('aria-label', el.title);
+    el.hidden = !state;
+  }
+  for (const id of ['micBtnLobby', 'micBtnGame']) {
+    const el = $(id); if (!el) continue;
+    el.setAttribute('aria-pressed', String(micOn));
+    el.classList.toggle('off', !on);
+    el.title = micOn ? t('micOn') : t('micOff');
+    el.setAttribute('aria-label', el.title);
+    el.hidden = !state;
+  }
+}
+
+async function toggleCam() {
+  if (localStream) { stopMedia(); syncCam(); paintCamButtons(); toast(t('camOffToast')); return; }
+  if (await startMedia()) { syncCam(); paintCamButtons(); toast(t('camOnToast')); }
+}
+
+function toggleMic() {
+  if (!localStream) { toast(t('micNoCam')); return; }
+  const tracks = localStream.getAudioTracks();
+  if (!tracks.length) return;
+  const on = !tracks[0].enabled;
+  for (const track of tracks) track.enabled = on;
+  paintCamButtons();
+  toast(on ? t('micOnToast') : t('micOffToast'));
+}
+
+for (const id of ['camBtnLobby', 'camBtnGame']) $(id).addEventListener('click', toggleCam);
+for (const id of ['micBtnLobby', 'micBtnGame']) $(id).addEventListener('click', toggleMic);
 $('endBtn').addEventListener('click', () => { if (isHost) hostEndRound(); });
 
 function arrivedBanner() {
