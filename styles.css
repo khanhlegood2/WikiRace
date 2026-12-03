@@ -108,6 +108,9 @@ mark{background:var(--mark);color:var(--ink);border:3px solid var(--ink);border-
 .row:first-child .rank{background:var(--mark)}
 .who .nmline{display:flex;align-items:center;gap:8px;font-size:22px;font-weight:700}
 .you{font-size:13px;font-weight:600;background:var(--ink);color:#fff;border-radius:99px;padding:1px 9px}
+/* "Joined late": quieter than the "you" tag and outlined, so it reads as a note beside the name
+   rather than a badge of rank — it explains a small round count, it does not judge the player. */
+.late{font-size:12px;font-weight:600;letter-spacing:.01em;color:var(--soft);background:#fff;border:2px solid var(--soft);border-radius:99px;padding:0 8px;white-space:nowrap;cursor:help}
 .path{font-size:15px;line-height:1.55;color:var(--visited);margin-top:3px}
 .path u{text-underline-offset:3px}
 .path i{font-style:normal;color:#a3a9cc;margin:0 5px}

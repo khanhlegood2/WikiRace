@@ -130,5 +130,102 @@ async function startRace(host, tabs, { limit = 600 } = {}) {
     console.log(`\n${pass}/${pass + fail} pass (average board)`);
   }
 
+
+  // ---------- the "joined late" label on both boards
+  {
+    const net = makeNetwork();
+    const host = makeWindow(net); await wait(80);
+    const code = await createRoom(host, 'Hosty');
+    const early = makeWindow(net); await wait(80); await joinRoom(early, code, 'Early');
+    await until(() => host.w.eval('state.players.length') === 2);
+    host.w.eval('state.settings.rounds = 2; state.settings.limit = 600; broadcast(); renderLobby()');
+    await wait(80);
+    host.d.getElementById('startBtn').click();
+    await until(() => early.w.eval('state.phase') === 'playing');
+
+    // Somebody walks in on the round that is running and reaches the target.
+    const late = makeWindow(net); await wait(80); await joinRoom(late, code, 'Late');
+    await until(() => host.w.eval('state.players.length') === 3);
+    ok('the room remembers they walked into a running game', host.w.eval('state.players.find(p=>p.name==="Late").lateJoin') === true);
+    late.w.eval(`(function () { my.clicks = 2; my.timeMs = 20000; send({ t: 'finish', clicks: 2, timeMs: 20000, path: [state.start, state.target] }); })()`);
+    await until(() => host.w.eval('state.players.find(p=>p.name==="Late").finished') === true);
+    host.w.eval('hostEndRound()');
+    await until(() => late.w.eval('state.phase') === 'results');
+
+    // Round board: the label sits on that player's row, and only on theirs.
+    const roundRows = [...host.d.querySelectorAll('#resBody .row')].map(r => [r.querySelector('.nmline span').textContent, !!r.querySelector('.late')]);
+    ok('the round board marks the player who came in mid-round', roundRows.some(([n, l]) => n === 'Late' && l), JSON.stringify(roundRows));
+    ok('and only that player', roundRows.filter(([, l]) => l).length === 1, JSON.stringify(roundRows));
+    ok('the label says mid-round, not just late', host.d.querySelector('#resBody .late').textContent === host.w.eval("t('lateTagRound')"),
+      host.d.querySelector('#resBody .late').textContent);
+    ok('the label explains itself', host.d.querySelector('#resBody .late').getAttribute('title') === host.w.eval("t('lateTitleRound')"));
+
+    // Round 2, then the final board: the label is still there, now as "joined late".
+    host.d.getElementById('nextBtn').click();
+    await until(() => late.w.eval('state.round') === 2);
+    late.w.eval(`(function () { my.clicks = 1; my.timeMs = 9000; send({ t: 'finish', clicks: 1, timeMs: 9000, path: [state.start, state.target] }); })()`);
+    early.w.eval(`(function () { my.clicks = 9; my.timeMs = 90000; send({ t: 'finish', clicks: 9, timeMs: 90000, path: [state.start, state.target] }); })()`);
+    await until(() => host.w.eval(`["Early","Late"].every(n => state.players.find(p=>p.name===n).finished)`));
+    host.w.eval('hostEndRound()');
+    await until(() => late.w.eval('state.phase') === 'results');
+    const r2 = [...host.d.querySelectorAll('#resBody .row')].map(r => [r.querySelector('.nmline span').textContent, !!r.querySelector('.late')]);
+    ok('a player in a fresh round they were here for is not marked', r2.every(([, l]) => !l), JSON.stringify(r2));
+
+    host.w.eval('hostNext()');
+    await until(() => late.w.eval('state.phase') === 'final');
+    const finalRows = [...host.d.querySelectorAll('#finBody .row')].map(r => [r.querySelector('.nmline span').textContent, !!r.querySelector('.late')]);
+    ok('the final board keeps the mark for good', finalRows.some(([n, l]) => n === 'Late' && l), JSON.stringify(finalRows));
+    ok('the final label says joined late', host.d.querySelector('#finBody .late').textContent === host.w.eval("t('lateTag')"),
+      host.d.querySelector('#finBody .late').textContent);
+    ok('and nobody else carries it', finalRows.filter(([, l]) => l).length === 1, JSON.stringify(finalRows));
+    ok('the label is not a score thing: the late player still wins', finalRows[0][0] === 'Late', JSON.stringify(finalRows));
+    ok('both languages have the words for it',
+      ['lateTag', 'lateTagRound', 'lateTitle', 'lateTitleRound'].every(k => host.w.eval(`!!STRINGS.vi.${k} && !!STRINGS.en.${k}`)));
+
+    console.log(`\n${pass}/${pass + fail} pass (late label)`);
+  }
+
+  // ---------- a late arrival who does not finish is not a did-not-finish
+  {
+    const net = makeNetwork();
+    const host = makeWindow(net); await wait(80);
+    const code = await createRoom(host, 'Hosty');
+    const early = makeWindow(net); await wait(80); await joinRoom(early, code, 'Early');
+    await until(() => host.w.eval('state.players.length') === 2);
+    host.w.eval('state.settings.rounds = 3; state.settings.limit = 600; broadcast(); renderLobby()');
+    await wait(80);
+    host.d.getElementById('startBtn').click();
+    await until(() => early.w.eval('state.phase') === 'playing');
+    const late = makeWindow(net); await wait(80); await joinRoom(late, code, 'Late');
+    await until(() => host.w.eval('state.players.length') === 3);
+    ok('they are flagged as a late arrival before they do anything',
+      host.w.eval('state.players.find(p=>p.name==="Late").lateJoin') === true);
+    host.w.eval('hostEndRound()');
+    await until(() => late.w.eval('state.phase') === 'results');
+    ok('the round they could not race does not score them at all',
+      host.w.eval('state.history[0].results.some(r=>r.name==="Late")') === false,
+      host.w.eval("JSON.stringify(state.history[0].results.map(r => r.name))"));
+    ok('so they carry no did-not-finish', !host.d.querySelector('#resBody .row .nmline').textContent.includes('Late'),
+      [...host.d.querySelectorAll('#resBody .nmline')].map(e => e.textContent).join(','));
+    ok('and the board explains it to them', (() => {
+      late.w.eval('renderResults(false)');
+      return late.d.getElementById('resWait').textContent === late.w.eval("t('noRoundForYou')");
+    })(), late.d.getElementById('resWait').textContent);
+
+    // The next round scores them normally, with no label.
+    host.d.getElementById('nextBtn').click();
+    await until(() => late.w.eval('state.round') === 2);
+    ok('the next round starts them with everyone else', late.w.eval('state.phase') === 'playing');
+    late.w.eval(`(function () { my.clicks = 1; my.timeMs = 9000; send({ t: 'finish', clicks: 1, timeMs: 9000, path: [state.start, state.target] }); })()`);
+    await until(() => host.w.eval('state.players.find(p=>p.name==="Late").finished') === true);
+    host.w.eval('hostEndRound()');
+    await until(() => late.w.eval('state.phase') === 'results');
+    ok('the round they did race scores them', host.w.eval('state.history[1].results.some(r=>r.name==="Late")') === true);
+    ok('without a mid-round label', host.d.querySelector('#resBody .late') === null,
+      host.d.querySelector('#resBody .late') && host.d.querySelector('#resBody .late').textContent);
+
+    console.log(`\n${pass}/${pass + fail} pass (no DNF for a late arrival)`);
+  }
+
   process.exit(fail ? 1 : 0);
 })();

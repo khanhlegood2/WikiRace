@@ -172,7 +172,9 @@ function newPlayer(pid, name, host) {
   // without routing media through the host; `cam` says whether they have media switched on.
   // `since` is the round a player is scored from. Joining in the waiting room or between rounds
   // means starting from the round about to be played, which is one past the one on the board.
-  return { pid, name, host, color, peerId: '', cam: false, connected: true, clicks: 0, path: [], finished: false, timeMs: null, since: state.phase === 'results' ? state.round + 1 : state.round, joinedAt: 0 };
+  // `lateJoin` is the player's own history: they walked into a game that was already running. It
+  // stays true for the rest of the room, so the boards can say why their number of rounds is small.
+  return { pid, name, host, color, peerId: '', cam: false, connected: true, clicks: 0, path: [], finished: false, timeMs: null, since: state.phase === 'results' ? state.round + 1 : state.round, joinedAt: 0, lateJoin: state.phase !== 'lobby' };
 }
 
 // ---------- camera and microphone ----------
@@ -570,11 +572,16 @@ function hostEndRound() {
   // mid-round and reached the target in the time that was left counts here too — on the clock they
   // actually had, not on the room's full limit.
   // A round nobody appears in still gets a (lone) row, so every board has someone on it.
-  const racing = state.players.filter(p => p.since < state.round || p.finished || p.clicks > 0);
+  // A player who walked in while this round was running is only on this board if they reached the
+  // target: not arriving in the few seconds they had is not a did-not-finish. (`clicks > 0` covers a
+  // player who was already clicking when the round ended.)
+  const racing = state.players.filter(p => (p.since < state.round && !p.joinedAt) || p.finished || p.clicks > 0);
   const results = (racing.length ? racing : state.players.slice(0, 1))
     .map(p => {
       const secs = p.finished ? (p.timeMs / 1000) : limit;
-      return { pid: p.pid, name: p.name, color: p.color, clicks: p.clicks, secs, finished: p.finished, late: !!p.joinedAt, path: p.path, score: p.clicks + factor * secs + (p.finished ? 0 : DNF_PENALTY) };
+      return { pid: p.pid, name: p.name, color: p.color, clicks: p.clicks, secs, finished: p.finished,
+        late: !!p.joinedAt, lateJoin: !!p.lateJoin, path: p.path,
+        score: p.clicks + factor * secs + (p.finished ? 0 : DNF_PENALTY) };
     });
   state.history.push({ start: state.start, target: state.target, lang: state.lang, results });
   state.phase = 'results';
@@ -1604,8 +1611,9 @@ shadow.addEventListener('auxclick', onLink);
 function totals(s) {
   const m = new Map();
   for (const h of s.history) for (const r of h.results) {
-    const t2 = m.get(r.pid) || { pid: r.pid, name: r.name, color: r.color, rounds: 0, clicks: 0, secs: 0, score: 0, finishes: 0 };
-    t2.name = r.name; t2.rounds += 1; t2.clicks += r.clicks; t2.secs += r.secs; t2.score += r.score; t2.finishes += r.finished ? 1 : 0;
+    const t2 = m.get(r.pid) || { pid: r.pid, name: r.name, color: r.color, rounds: 0, late: 0, lateJoin: false, clicks: 0, secs: 0, score: 0, finishes: 0 };
+    t2.name = r.name; t2.rounds += 1; t2.late += r.late ? 1 : 0; t2.lateJoin = t2.lateJoin || !!r.lateJoin;
+    t2.clicks += r.clicks; t2.secs += r.secs; t2.score += r.score; t2.finishes += r.finished ? 1 : 0;
     m.set(r.pid, t2);
   }
   // The mean score of the rounds this player raced: the number the board is ordered by.
@@ -1613,7 +1621,19 @@ function totals(s) {
   return [...m.values()];
 }
 const stat = (value, label, cls = '') => `<div class="stat ${cls}"><b>${value}</b><small>${label}</small></div>`;
-const whoLine = r => `<div class="nmline">${cursor(colorOf(r))}<span>${esc(r.name)}</span>${r.pid === me.pid ? `<span class="you">${esc(t('you'))}</span>` : ''}</div>`;
+// A small label after the name: "you" for this tab, and "joined late" for a player whose first
+// scored round was one that was already running when they walked in. Both are quiet on purpose —
+// the board is about the racing, and the label is an explanation, not a mark against anyone.
+// The round board passes a result row (it says what happened in this round); the final board passes
+// a totals row with a `rounds` count (it says what this player has been through all game). Same
+// label, two sentences: "came in mid-round" beats "joined late" on a board about one round.
+const lateLabel = r => {
+  if (!r) return '';
+  const perRound = !('rounds' in r);
+  if (perRound) return r.late ? `<span class="late" title="${esc(t('lateTitleRound'))}">${esc(t('lateTagRound'))}</span>` : '';
+  return r.lateJoin ? `<span class="late" title="${esc(t('lateTitle'))}">${esc(t('lateTag'))}</span>` : '';
+};
+const whoLine = r => `<div class="nmline">${cursor(colorOf(r))}<span>${esc(r.name)}</span>${r.pid === me.pid ? `<span class="you">${esc(t('you'))}</span>` : ''}${lateLabel(r)}</div>`;
 
 function renderResults(entered) {
   const s = state, h = s.history[s.history.length - 1], n = s.history.length;
