@@ -111,6 +111,8 @@ To host your own copy, fork the repo and turn on GitHub Pages for the `main` bra
 
 ## Good to know
 
+- **Anyone may join at any time, including mid-round.** A late arrival starts on the same article as everyone else and gets their own full clock from the moment they walk in, so they are never handed a round that is nearly over. If they reach the target, that round scores them; if they do not, it simply does not count against them.
+- **The board is an average, not a total.** A player is ranked by their mean score per round, so someone who joined for two rounds and played them well outranks someone who was there for five and played them badly. Being early is not worth points; playing well is.
 - If the host closes or reloads their tab, the room carries on: the next player in line takes it over and everyone reconnects, with the game where it was. Players who joined after the host left keep the same room code. If nobody is left the room is gone, as usual.
 - Connections go directly between browsers. Some strict office or school networks block that; see [a TURN relay](#when-the-network-is-strict-a-turn-relay).
 - Wikipedia limits bursts of requests from one network. The game waits and retries, but a big group on the same Wi-Fi may see slower article loads.
@@ -143,3 +145,4 @@ cd test && npm install && npm test
 | test6.js | the QR encoder's structure, and the dialog's link agreeing with the copy button |
 | test7.js | a crashed host still holding the first name; the room moving to a backup name |
 | test8.js | camera and microphone, the four-camera rule, the host's switches, highlighting, handover with faces on |
+| test9.js | joining mid-round: the same article, their own clock, scored if they arrive, and a final board ordered by average |
