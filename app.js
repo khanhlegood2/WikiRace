@@ -9,6 +9,18 @@
 
 const PREFIX = 'wikirace-room-';
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+// A room can live under several PeerJS names, NAME, NAME_2, NAME_3… so that a host whose tab
+// crashed while still holding NAME does not block the room: everyone falls through, in the same
+// order, to the next free name. Players only ever see NAME.
+const MAX_ROOM_SLOTS = 4;
+const ROOM_SLOT_RE = /_([2-9])$/;
+const slotName = (code, slot) => PREFIX + code + (slot > 1 ? '_' + slot : '');
+const slotOf = peerId => Number((ROOM_SLOT_RE.exec(String(peerId || '')) || [])[1]) || 1;
+// When the host leaves, the lowest-numbered remaining player takes the room over first; the
+// stagger keeps everyone from opening a host tab at the same instant and fighting over the name.
+const HANDOVER_STAGGER_MS = 1500;
+// How long a tab that is already in a room keeps trying to find its next host before giving up.
+const REJOIN_DEADLINE_MS = 90000;
 const COUNTDOWN_MS = 6000;
 const DNF_PENALTY = 10;
 const MAX_PLAYERS = 12;
@@ -21,6 +33,30 @@ const store = {
   set(area, k, v) { try { window[area].setItem(k, v); } catch {} },
 };
 const rand = n => Math.floor(Math.random() * n);
+
+// ICE servers: a direct connection whenever the networks allow it, plus a TURN relay when the
+// site ships relay.js (or Vercel hands out credentials through /api/turn). WebRTC data channels
+// are all this game needs, but a relay is what gets two players past a strict company firewall.
+let iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
+const peerOptions = () => ({ config: { iceServers } });
+const relay = window.GAME9K_RELAY || {};
+async function loadRelay() {
+  try {
+    if (typeof relay.load === 'function') { const list = await relay.load(); if (Array.isArray(list) && list.length) return [...iceServers, ...list]; }
+    if (relay.turnCredentialsUrl) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5000);
+      const res = await fetch(relay.turnCredentialsUrl, { signal: ctrl.signal });
+      clearTimeout(timer);
+      const list = await res.json();
+      if (Array.isArray(list) && list.length) return [...iceServers, ...list];
+    }
+  } catch (err) {
+    // No relay is not a failure: without it the game still connects directly on ordinary networks.
+    console.info('TURN relay unavailable; direct connections only.', err && err.message);
+  }
+  return iceServers;
+}
 const fmtClock = ms => { const t = Math.floor(Math.max(0, ms) / 100); return `${Math.floor(t / 600)}:${String(Math.floor(t / 10) % 60).padStart(2, '0')}.${t % 10}`; };
 const fmtScore = x => x.toFixed(1);
 const normTitle = t => { t = String(t).replace(/_/g, ' ').trim(); return t.charAt(0).toUpperCase() + t.slice(1); };
@@ -81,7 +117,7 @@ function confetti(n = 90) {
 }
 
 let toastTimer = 0, langToastAt = 0;
-function toast(text) { const el = $('toast'); el.textContent = text; el.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, 4000); }
+function toast(text, ms = 4000) { const el = $('toast'); el.textContent = text; el.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, ms); }
 function offline(text) { const o = $('offline'); o.hidden = !text; o.textContent = text || ''; }
 
 // ---------- drifting wall of article links ----------
@@ -133,28 +169,57 @@ function uniqueName(name) {
 }
 function cleanPath(path) { return Array.isArray(path) ? path.slice(0, 300).map(x => String(x).slice(0, 200)) : []; }
 
+// The room this tab is in: the code players type, and the PeerJS name suffix (slot) the room ended
+// up on. Holding it here is what lets hosting move from one browser to another under the same code
+// (see claimRoom()).
+const room = { code: '', slot: 1 };
+
 function hostCreate() {
   isHost = true;
-  let code = ''; for (let i = 0; i < 4; i++) code += CODE_CHARS[rand(CODE_CHARS.length)];
-  peer = new Peer(PREFIX + code);
-  peer.on('open', () => {
-    state = newState(code);
-    state.players.push(newPlayer(me.pid, me.name, true));
-    hostComposeRound();
+  joined = true;
+  loadRelay().then(servers => {
+    iceServers = servers;
+    openHost(1);
+  });
+}
+
+// Open the room under NAME, or NAME_2/NAME_3… when a crashed host still holds NAME.
+function openHost(slot) {
+  if (slot > MAX_ROOM_SLOTS) { homeError(t('errRoomBusy')); return; }
+  let code = room.code || (state && state.code);
+  if (!code) { code = ''; for (let i = 0; i < 4; i++) code += CODE_CHARS[rand(CODE_CHARS.length)]; }
+  room.code = code;
+  joinCode = code;
+  room.slot = slot;
+  const p = new Peer(slotName(code, slot), peerOptions());
+  peer = p;
+  let opened = false;
+  p.on('open', () => {
+    if (peer !== p) return;
+    opened = true;
+    joinSlot = slot;
+    if (!state) {
+      state = newState(code);
+      state.players.push(newPlayer(me.pid, me.name, true));
+      hostComposeRound();
+    } else {
+      // Back at the controls: the player is in, whatever they were doing a moment ago.
+      const own = state.players.find(x => x.pid === me.pid);
+      if (own) own.connected = true;
+      for (const x of state.players) x.host = x.pid === me.pid;
+    }
+    wireHostPeer(p);
+    offline('');
     broadcast();
   });
-  peer.on('connection', conn => {
-    conn.on('data', msg => {
-      if (!msg || typeof msg !== 'object') return;
-      if (msg.t === 'join') hostJoin(conn, msg);
-      else if (conn.pid) hostHandle(conn.pid, msg);
-    });
-    conn.on('close', () => hostDrop(conn));
-    conn.on('error', () => hostDrop(conn));
-  });
-  peer.on('disconnected', () => { if (!peer.destroyed) peer.reconnect(); });
-  peer.on('error', err => {
-    if (err.type === 'unavailable-id' && !state) { peer.destroy(); hostCreate(); return; }
+  p.on('error', err => {
+    if (peer !== p) return;
+    // A name that is taken means a stale tab (or a fresh copy of us) holds it: move down a slot.
+    if (err.type === 'unavailable-id' && !opened) {
+      p.destroy();
+      openHost(slot + 1);
+      return;
+    }
     if (!state) homeError(t('errRoomOpen'));
     else if (err.type === 'network' || err.type === 'server-error') toast(t('errServiceDropped'));
   });
@@ -180,6 +245,7 @@ function hostJoin(conn, msg) {
     if (state.phase === 'playing') p.path = [state.start];
     if (state.phase !== 'lobby') late = true;
     p.since = state.phase === 'results' ? state.round - 1 : state.round;
+    p.host = false;
     state.players.push(p);
   } else {
     const old = conns.get(pid);
@@ -191,6 +257,8 @@ function hostJoin(conn, msg) {
   broadcast();
   // only the newcomer needs the explanation, and only once per connection
   if (late && conn.open) conn.send({ t: 'late' });
+  // anyone re-joining a room whose host changed gets a short word about why the screen flickered
+  if (!late && conn.open && state.hostMoved) conn.send({ t: 'resumed' });
 }
 
 function hostDrop(conn) {
@@ -296,52 +364,243 @@ function hostPlayAgain() {
 }
 
 // =====================================================================
-// Guest: connects to the host's tab
+// Guest: connects to the host's tab, and keeps the room alive when it goes
 // =====================================================================
-let hostConn = null, joinCode = '', joined = false, rejected = false, reconnectTries = 0, reconnectTimer = 0;
+// The room lives under a PeerJS name, NAME or a backup NAME_2, NAME_3… A tab that creates the room
+// takes the first free name. A tab that joins walks the names in order until one answers, so the
+// whole room always ends up on the same one, even when a crashed host still holds NAME.
+// A tab that takes a room over does the same: a silent name is a dead host's reservation, and the
+// room simply moves one name along.
+let hostConn = null, joinCode = '', joined = false, rejected = false, reconnectTimer = 0;
+let joinSlot = 1, joinDeadline = 0, leftRoom = false;
+
+// Stop trying to stay in the room: used when the player leaves on purpose, and by homeError().
+function leaveRoom() {
+  leftRoom = true;
+  rejected = true;
+  clearTimeout(reconnectTimer); reconnectTimer = 0;
+  if (hostConn) { try { hostConn.close(); } catch {} }
+  hostConn = null;
+}
+function backToHome(text) {
+  leaveRoom();
+  // Out of the room for good: the next one starts from a fresh code, not this one's name.
+  room.code = '';
+  homeError(text);
+}
+
+// A tab that wants in on a room: create the first free name, or take over a room that is already
+// there. This is how both a brand-new host and a player who inherits a room start.
+function claimRoom(slot = 1) {
+  if (slot > MAX_ROOM_SLOTS) { backToHome(t('errRoomBusy')); return; }
+  if (!state) { backToHome(t('errLostRoom')); return; }
+  joinCode = state.code;
+  hostConn = null;
+  if (peer && !peer.destroyed) peer.destroy();
+  const p = new Peer(slotName(joinCode, slot), peerOptions());
+  peer = p;
+  let opened = false;
+  p.on('open', () => {
+    if (peer !== p) return;
+    opened = true;
+    joinSlot = slot;
+    isHost = true;
+    state.hostMoved = true;
+    for (const x of state.players) x.host = x.pid === me.pid;
+    const own = state.players.find(x => x.pid === me.pid);
+    if (own) own.connected = true;
+    wireHostPeer(p);
+    offline('');
+    // A round that was running keeps running for everyone already in it: their clocks are local,
+    // and the deadline is put back in place from the time that is left.
+    resumeClock();
+    broadcast();
+    toast(t('youHostNow'), 7000);
+    joined = true;
+  });
+  p.on('error', err => {
+    if (peer !== p) return;
+    if (err.type === 'unavailable-id' && !opened) {
+      p.destroy(); peer = null; isHost = false;
+      // The name may be a live host (someone else got there first, so join them) or a dead tab's
+      // reservation (nobody answers, so open the room on the next name along).
+      trySlots(slot, res => {
+        if (res.state || res.reject || res.lost) return;
+        claimRoom(slot + 1);
+      });
+      return;
+    }
+    if (err.type === 'network' || err.type === 'server-error') toast(t('errServiceDropped'));
+  });
+}
+
+// Everything a host peer needs, whether it was opened fresh (hostCreate) or inherited (claimRoom).
+function wireHostPeer(p) {
+  p.on('connection', conn => {
+    conn.on('data', msg => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.t === 'join') hostJoin(conn, msg);
+      else if (conn.pid) hostHandle(conn.pid, msg);
+    });
+    conn.on('close', () => hostDrop(conn));
+    conn.on('error', () => hostDrop(conn));
+  });
+  p.on('disconnected', () => { if (peer === p && !p.destroyed) p.reconnect(); });
+  p.on('error', err => {
+    if (peer !== p) return;
+    if (!state) homeError(t('errRoomOpen'));
+    else if (err.type === 'network' || err.type === 'server-error') toast(t('errServiceDropped'));
+  });
+}
 
 function guestJoin() {
-  isHost = false; joined = false; rejected = false; reconnectTries = 0;
-  peer = new Peer();
-  peer.on('open', connectToHost);
-  peer.on('disconnected', () => { if (!peer.destroyed) peer.reconnect(); });
-  peer.on('error', err => {
-    if (err.type === 'peer-unavailable') {
-      if (!joined) homeError(t('errNoRoom'));
-      else scheduleReconnect();
-    } else if (!joined) homeError(t('errConnect'));
+  isHost = false; joined = false; rejected = false;
+  // Ask the relay settings once; a slow or missing answer must not hold up the join.
+  Promise.race([
+    loadRelay().then(servers => { iceServers = servers; }),
+    new Promise(r => setTimeout(r, 2500)),
+  ]).then(() => connectToHost());
+}
+
+function guestPeer() {
+  if (peer && !peer.destroyed) return peer;
+  const p = new Peer(peerOptions());
+  peer = p;
+  p.on('disconnected', () => { if (peer === p && !p.destroyed) p.reconnect(); });
+  p.on('error', err => {
+    if (peer !== p) return;
+    // Only the very first connection can fail the join: later losses are the handover's business.
+    if (!joined && !rejected) backToHome(err.type === 'peer-unavailable' ? t('errNoRoom') : t('errConnect'));
+  });
+  return p;
+}
+
+// Try one room name. Calls done(res) exactly once:
+//   { state }  somebody hosts this name and let us in
+//   { reject } a host answered but turned us away (room full)
+//   { miss }   nobody is at this name
+//   { lost }   a host answered, then its tab went away
+function trySlot(slot, done) {
+  const p = guestPeer();
+  const at = () => {
+    if (peer !== p) return;
+    const conn = p.connect(slotName(joinCode, slot), { reliable: true, serialization: 'json' });
+    hostConn = conn;
+    let settled = false;
+    const finish = res => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      done(res);
+    };
+    const timer = setTimeout(() => { try { conn.close(); } catch {} finish({ miss: true }); }, 7000);
+    conn.on('open', () => { clearTimeout(timer); conn.send({ t: 'join', pid: me.pid, name: me.name }); });
+    conn.on('data', msg => {
+      if (!msg || typeof msg !== 'object') return;
+      // The channel outlives the join: every later state broadcast arrives here too.
+      if (msg.t === 'state') {
+        if (settled) { if (hostConn === conn && !isHost) onState(msg.state); return; }
+        joinSlot = slot;
+        finish({ state: msg.state });
+        return;
+      }
+      if (settled && hostConn !== conn) return;
+      if (msg.t === 'late') toast(t('joinedLate'));
+      else if (msg.t === 'resumed') toast(t('hostMoved', { name: hostName() }), 6000);
+      else if (msg.t === 'reject') finish({ reject: msg.reason });
+    });
+    // The channel outlives the join: after it, a close means the host's tab went away, and that
+    // must start the handover. Before it, a close just means this name did not answer.
+    const dropped = () => {
+      if (peer !== p || hostConn !== conn) return;
+      if (settled) { if (joined && !isHost) hostLost(); return; }
+      finish(joined ? { lost: true } : { miss: true });
+    };
+    conn.on('close', dropped);
+    conn.on('error', dropped);
+  };
+  if (p.open) at(); else p.on('open', at);
+}
+
+// Walk the room's names until one answers.
+function trySlots(slot = 1, onDone) {
+  if (slot > MAX_ROOM_SLOTS) {
+    if (onDone) onDone({ miss: true });
+    else backToHome(t('errNoRoom'));
+    return;
+  }
+  trySlot(slot, res => {
+    if (res.miss) { trySlots(slot + 1, onDone); return; }
+    if (res.reject) { backToHome(String(res.reject || t('rejectOther'))); return; }
+    if (res.lost) { hostLost(); return; }
+    if (res.state) {
+      joined = true; joinDeadline = 0;
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = 0; }
+      offline(''); onState(res.state);
+    }
+    if (onDone) onDone(res);
   });
 }
 
-function connectToHost() {
-  if (!peer || peer.destroyed) return;
-  const conn = peer.connect(PREFIX + joinCode, { reliable: true, serialization: 'json' });
-  hostConn = conn;
-  const timer = setTimeout(() => {
-    if (conn.open) return;
-    conn.close();
-    if (!joined) homeError(t('errUnreachable'));
-    else scheduleReconnect();
-  }, 15000);
-  conn.on('open', () => { clearTimeout(timer); conn.send({ t: 'join', pid: me.pid, name: me.name }); });
-  conn.on('data', msg => {
-    if (!msg || typeof msg !== 'object') return;
-    if (msg.t === 'state') { joined = true; reconnectTries = 0; offline(''); onState(msg.state); }
-    else if (msg.t === 'late') toast(t('joinedLate'));
-    else if (msg.t === 'reject') { rejected = true; homeError(String(msg.reason || t('rejectOther'))); }
-  });
-  conn.on('close', () => { clearTimeout(timer); if (joined && !rejected && hostConn === conn) scheduleReconnect(); });
+function connectToHost() { trySlots(1); }
+
+// Where we stand in the room: the order players got into it, which is the order handovers go in.
+function handoverRank(current) {
+  const players = current.players || [];
+  // Whoever was hosting is gone; only the players left in line count, so the first of them is 0.
+  const gone = (players.find(x => x.host && x.pid !== me.pid) || {}).pid;
+  const others = players.filter(x => x.pid !== me.pid && x.pid !== gone);
+  const order = (state && state.code === current.code && state.players.length === players.length)
+    ? state.players.map(x => x.pid) : players.map(x => x.pid);
+  const mine = order.indexOf(me.pid);
+  if (mine < 0) return others.length; // a newcomer falls in behind everyone already in the room
+  return others.filter(x => order.indexOf(x.pid) < mine).length;
 }
 
-function scheduleReconnect() {
-  if (reconnectTimer || !joined) return;
-  if (++reconnectTries > 20) { offline(t('errLostRoom')); return; }
-  offline(t('errReconnecting'));
+// The host's tab is gone. Every player knows the room as it was a moment ago, and its players are
+// in a fixed order; the first of them opens the room again on the first free name, and everyone
+// else re-joins it. Nothing is lost: the last state each tab received is the state it keeps.
+function hostLost() {
+  if (isHost || !joined || rejected || leftRoom) return;
+  hostConn = null;
+  if (!joinDeadline) joinDeadline = Date.now() + REJOIN_DEADLINE_MS;
+  if (Date.now() > joinDeadline) { joined = false; backToHome(t('errLostRoom')); return; }
+  offline(t('errHostLeft'));
+  const rank = handoverRank(state || { code: joinCode, players: [] });
+  clearTimeout(reconnectTimer);
   reconnectTimer = setTimeout(() => {
     reconnectTimer = 0;
-    if (peer.disconnected && !peer.destroyed) peer.reconnect();
-    connectToHost();
-  }, 2000);
+    if (isHost || !joined) return;
+    // Whoever is first re-opens the room; the others find whoever got there first, wherever it is.
+    if (rank === 0) claimRoom(1);
+    else rejoin();
+  }, rank * HANDOVER_STAGGER_MS + Math.random() * 300);
+}
+
+// Look for the room again without ever creating it: a player who is not first in line must not
+// end up with two rooms running.
+function rejoin(tries = 0) {
+  if (isHost || !joined || rejected || leftRoom) return;
+  const limit = 6;
+  trySlots(1, res => {
+    if (res.state || res.reject) return;
+    if (tries < limit) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => { reconnectTimer = 0; rejoin(tries + 1); }, 1200 + Math.random() * 600);
+    } else {
+      joined = false; backToHome(t('errLostRoom'));
+    }
+  });
+}
+
+// A tab that took the room over puts the clock back where it was for the round in progress.
+function resumeClock() {
+  if (!state || state.phase !== 'playing') return;
+  clearTimeout(limitTimer); clearTimeout(doneTimer);
+  const elapsed = Math.max(0, Number(state.sinceStartMs) || 0);
+  roundStartAt = Date.now() - elapsed;
+  const left = Math.max(0, state.settings.limit * 1000 + COUNTDOWN_MS - elapsed);
+  limitTimer = setTimeout(hostEndRound, left + 1500);
 }
 
 function send(msg) {
@@ -366,6 +625,7 @@ function homeError(text) {
 }
 
 function enter(mode) {
+  leftRoom = false;
   $('homeErr').textContent = '';
   if (typeof Peer === 'undefined') { $('homeErr').textContent = t('errNoLibrary'); return; }
   me.name = $('name').value.trim().slice(0, 20);
@@ -377,7 +637,12 @@ function enter(mode) {
   }
   $('createBtn').disabled = $('joinBtn').disabled = true;
   beep(660, 0.08);
-  if (mode === 'join') guestJoin(); else hostCreate();
+  if (mode === 'join') { room.code = ''; guestJoin(); }
+  else {
+    // A new room gets a new code: the last room this tab was in is not it.
+    room.code = '';
+    hostCreate();
+  }
 }
 $('enter').addEventListener('submit', e => {
   e.preventDefault();
@@ -388,7 +653,9 @@ $('enter').addEventListener('submit', e => {
 });
 
 $('name').value = store.get('localStorage', 'wr-name') || '';
-window.addEventListener('beforeunload', e => { if (isHost && state && state.players.length > 1) { e.preventDefault(); e.returnValue = ''; } });
+// Closing the host tab no longer ends the room: the next player takes it over. Warn first when
+// there are others in it, because the room will miss a beat while the handover happens.
+window.addEventListener('beforeunload', e => { if (isHost && state && state.players.filter(p => p.pid !== me.pid).length) { e.preventDefault(); e.returnValue = ''; } });
 
 // =====================================================================
 // Rendering
