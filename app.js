@@ -24,6 +24,10 @@ const REJOIN_DEADLINE_MS = 90000;
 const COUNTDOWN_MS = 6000;
 const DNF_PENALTY = 10;
 const MAX_PLAYERS = 12;
+// Cameras are sent from every tab to every other tab, so a room full of them would have each tab
+// uploading one copy of its own picture per person. Four at once is the limit that keeps a big
+// room playable; the fifth player to press the button is told to wait for a free place.
+const MAX_CAMS = 4;
 const COLORS = ['#ff5a8a', '#ffdd33', '#1fcf7a', '#ff8a3d', '#35c9ff', '#b98cff', '#ff6b5e', '#a6e22e', '#ffb3de', '#2ee6c5', '#ffffff', '#c9d4ff'];
 
 const $ = id => document.getElementById(id);
@@ -155,7 +159,9 @@ function savedSettings() {
   } catch { return { ...DEFAULT_SETTINGS }; }
 }
 function newState(code) {
-  return { code, phase: 'lobby', lang, settings: savedSettings(), round: 0, start: null, target: null, sinceStartMs: 0, players: [], history: [] };
+  // `allow` is what the host lets the room use. Camera and microphone travel together (one button
+  // asks for both), so they share one switch; highlights are the other thing a room can turn off.
+  return { code, phase: 'lobby', lang, settings: savedSettings(), allow: { media: true, highlight: true }, round: 0, start: null, target: null, sinceStartMs: 0, players: [], history: [] };
 }
 function newPlayer(pid, name, host) {
   const taken = new Set(state.players.map(p => p.color));
@@ -164,7 +170,9 @@ function newPlayer(pid, name, host) {
   // after that round has begun has it behind them: this round does not score them, the next one does.
   // `peerId` is the signalling name this player's tab answers on, so calls can go straight to them
   // without routing media through the host; `cam` says whether they have media switched on.
-  return { pid, name, host, color, peerId: '', cam: false, connected: true, clicks: 0, path: [], finished: false, timeMs: null, since: state.round };
+  // `since` is the round a player is scored from. Joining in the waiting room or between rounds
+  // means starting from the round about to be played, which is one past the one on the board.
+  return { pid, name, host, color, peerId: '', cam: false, connected: true, clicks: 0, path: [], finished: false, timeMs: null, since: state.phase === 'results' ? state.round + 1 : state.round };
 }
 
 // ---------- camera and microphone ----------
@@ -176,6 +184,18 @@ function newPlayer(pid, name, host) {
 let localStream = null, callsOffered = new Map(), callsAnswered = new Set(), callStreams = new Map();
 
 const roomPeers = () => (state ? state.players.filter(p => p.pid !== me.pid && p.peerId) : []);
+
+// What the host lets this room use. An older room (or a state from before this existed) allows
+// everything, so nothing ever breaks by being undefined.
+const allowOf = (s = state) => ({ media: !(s && s.allow && s.allow.media === false), highlight: !(s && s.allow && s.allow.highlight === false) });
+// The players whose camera is on, in the order they got into the room: the first MAX_CAMS of them
+// hold a place. Everyone works this out from the same state, so they all agree who is on screen.
+const camsOn = (s = state) => (s ? s.players.filter(p => p.cam) : []).sort((a, b) => s.players.indexOf(a) - s.players.indexOf(b));
+// Free camera places, counted the way a player about to press the button needs it: a place I am
+// already holding is not a free one.
+const camSeatsLeft = (s = state) => Math.max(0, MAX_CAMS - camsOn(s).length);
+// The first MAX_CAMS players (in the order they joined) whose camera is on: the ones on screen.
+const camSeatPids = (s = state) => new Set(camsOn(s).slice(0, MAX_CAMS).map(p => p.pid));
 
 // Ask the browser for camera and microphone. Called only from the button, never on arrival.
 async function startMedia() {
@@ -287,9 +307,11 @@ function paintCallTiles(stream, peerId) {
   if (other) { other.hidden = true; other.textContent = ''; }
   // Faces we can draw: everyone in the room but us whose picture has arrived. Only while our own
   // camera is on: the room shows a face to someone only once they are showing theirs.
-  const list = localStream ? roomPeers().filter(p => callStreams.has(p.peerId)) : [];
+  const seats = camSeatPids();
+  const meSeated = !state || !state.players.some(p => p.pid === me.pid) || seats.has(me.pid);
+  const list = localStream && meSeated ? roomPeers().filter(p => callStreams.has(p.peerId) && seats.has(p.pid)) : [];
   for (const k of [...callStreams.keys()]) if (!roomPeers().some(p => p.peerId === k)) callStreams.delete(k);
-  wrap.hidden = !localStream && !list.length;
+  wrap.hidden = !(localStream && meSeated) && !list.length;
   const keep = new Map([...wrap.children].map(el => [el.dataset.k, el]));
   let i = 0;
   const place = (key, name, src, mine) => {
@@ -307,7 +329,7 @@ function paintCallTiles(stream, peerId) {
     if (wrap.children[i] !== card) wrap.insertBefore(card, wrap.children[i] || null);
     i++;
   };
-  if (localStream) place('me', t('camYou'), localStream, true);
+  if (localStream && meSeated) place('me', t('camYou'), localStream, true);
   for (const p of list) place(p.peerId, p.name, callStreams.get(p.peerId), false);
   for (const el of keep.values()) el.remove();
 }
@@ -396,7 +418,7 @@ function hostJoin(conn, msg) {
     // "play again" like everyone else.
     if (state.phase === 'playing') p.path = [state.start];
     if (state.phase !== 'lobby') late = true;
-    p.since = state.phase === 'results' ? state.round - 1 : state.round;
+    p.since = state.round;      // joining mid-round: this round is theirs from now on, scored at its end
     p.host = false;
     p.peerId = String(msg.peerId || '').slice(0, 64);
     state.players.push(p);
@@ -427,6 +449,12 @@ function hostDrop(conn) {
 function hostHandle(pid, msg) {
   const p = state.players.find(x => x.pid === pid);
   if (!p) return;
+  // A highlight is a shared mark on an article, not a race move: it is accepted whenever it makes
+  // sense, and the host is the one that keeps the list so every tab draws the same marks.
+  if (msg.t === 'highlight') {
+    hostHighlight(pid, msg);
+    return;
+  }
   // Camera flags are not part of the race: they change whenever a player likes, in any phase.
   if (msg.t === 'media') {
     p.cam = !!msg.cam;
@@ -448,6 +476,19 @@ function hostHandle(pid, msg) {
 }
 
 // The tab's own signalling name, kept in the room so everyone can call it directly.
+// The host keeps at most a screenful of marks: the last 60, so a room cannot be flooded with them.
+function hostHighlight(pid, msg) {
+  if (!allowOf(state).highlight) return;
+  const p = state.players.find(x => x.pid === pid);
+  if (!p) return;
+  const text = String(msg.text || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+  if (text.length < 4) return;
+  const page = normTitle(String(msg.page || '').slice(0, 200));
+  const before = Math.max(0, Math.min(Number(msg.before) || 0, 2000000));
+  state.highlights = [...(state.highlights || []), { pid, name: p.name, color: p.color, page, text, before, seq: ++hiSeq }].slice(-60);
+  broadcast();
+}
+
 function claimPeerId(id) {
   if (!id) return;
   me.peerId = String(id);
@@ -467,7 +508,12 @@ function claimPeerId(id) {
 }
 
 function broadcast() {
-  if (state.phase === 'playing') state.sinceStartMs = Date.now() - roundStartAt;
+  // How far into the round the room is, measured from the round's own first instant (the start of the
+  // countdown), so a tab that takes the room over mid-round can put the clock back where it was.
+  // The countdown is part of that span, which is why this is not clamped at zero.
+  // A tab that has just inherited the room has not set its clock yet (roundStartAt is 0, or belongs
+  // to a round it has not begun); it must keep what the last host said rather than invent a number.
+  if (state.phase === 'playing' && roundStartAt) state.sinceStartMs = Date.now() - roundStartAt;
   const msg = { t: 'state', state };
   for (const c of conns.values()) if (c.open) c.send(msg);
   onState(state);
@@ -494,7 +540,7 @@ function hostStartRound() {
   state.round++;
   state.start = a; state.target = b; state.phase = 'playing';
   // A fresh round scores everyone who is here for it, late arrivals included.
-  for (const p of state.players) if (p.connected) p.since = state.round;
+  for (const p of state.players) if (p.connected) p.since = state.round - 1;
   roundStartAt = Date.now() + COUNTDOWN_MS;
   for (const p of state.players) { p.clicks = 0; p.path = [a]; p.finished = false; p.timeMs = null; }
   clearTimeout(limitTimer); clearTimeout(doneTimer);
@@ -514,8 +560,11 @@ function hostEndRound() {
   if (state.phase !== 'playing') return;
   clearTimeout(limitTimer); clearTimeout(doneTimer);
   const { factor, limit } = state.settings;
+  // Everyone who was here for this round is scored, and so is anyone who arrived at the target. A
+  // player who joined mid-round without clicking anything did not race it, so it does not score
+  // them — but the round they joined in for is behind them and the next one counts.
   // A round nobody appears in still gets a (lone) row, so every board has someone on it.
-  const racing = state.players.filter(p => p.since < state.round || p.finished);
+  const racing = state.players.filter(p => p.since < state.round || p.finished || p.clicks > 0);
   const results = (racing.length ? racing : state.players.slice(0, 1))
     .map(p => {
       const secs = p.finished ? p.timeMs / 1000 : limit;
@@ -552,7 +601,10 @@ function hostPlayAgain() {
 // A tab that takes a room over does the same: a silent name is a dead host's reservation, and the
 // room simply moves one name along.
 let hostConn = null, joinCode = '', joined = false, rejected = false, reconnectTimer = 0;
-let joinSlot = 1, joinDeadline = 0, leftRoom = false;
+let joinSlot = 1, joinDeadline = 0, leftRoom = false, handoverRankAt = -1;
+// True from the moment this tab starts opening the room itself until it has it: a connection closing
+// during that window is part of the attempt, never a fresh "the host left".
+let claiming = false;
 
 // Stop trying to stay in the room: used when the player leaves on purpose, and by homeError().
 function leaveRoom() {
@@ -577,6 +629,7 @@ function claimRoom(slot = 1) {
   if (!state) { backToHome(t('errLostRoom')); return; }
   joinCode = state.code;
   hostConn = null;
+  claiming = true;
   if (peer && !peer.destroyed) peer.destroy();
   const p = new Peer(slotName(joinCode, slot), peerOptions());
   peer = p;
@@ -584,6 +637,7 @@ function claimRoom(slot = 1) {
   p.on('open', () => {
     if (peer !== p) return;
     opened = true;
+    claiming = false;
     joinSlot = slot;
     isHost = true;
     state.hostMoved = true;
@@ -594,8 +648,13 @@ function claimRoom(slot = 1) {
     wireMedia(p);
     claimPeerId(p.id);
     offline('');
-    // A round that was running keeps running for everyone already in it: their clocks are local,
-    // and the deadline is put back in place from the time that is left.
+    // Taking the room over ends the hunt: a channel of the old peer closing late must not send the
+    // new host back out looking for a room that she is now keeping.
+    joinDeadline = 0;
+    handoverRankAt = -1;
+    // A round that was running keeps running for everyone already in it: their clocks are local.
+    // The clock goes back where it was BEFORE the first broadcast, or that first state would say the
+    // round began at the beginning of time and the round would end on the spot.
     resumeClock();
     broadcast();
     toast(t('youHostNow'), 7000);
@@ -604,13 +663,17 @@ function claimRoom(slot = 1) {
   p.on('error', err => {
     if (peer !== p) return;
     if (err.type === 'unavailable-id' && !opened) {
-      p.destroy(); peer = null; isHost = false;
+      p.destroy();
+      // `claiming` stays true through the probe: a channel closing while we ask "is anybody at this
+      // name?" is the answer, not a fresh handover.
       // The name may be a live host (someone else got there first, so join them) or a dead tab's
-      // reservation (nobody answers, so open the room on the next name along).
+      // reservation (nobody answers, so open the room on the next name along). Keep our own peer
+      // until this question is settled, or the first connection made while asking would replace it.
       trySlots(slot, res => {
         if (res.state || res.reject || res.lost) return;
+        peer = null; isHost = false;
         claimRoom(slot + 1);
-      });
+      }, true);
       return;
     }
     if (err.type === 'network' || err.type === 'server-error') toast(t('errServiceDropped'));
@@ -665,7 +728,7 @@ function guestPeer() {
 //   { reject } a host answered but turned us away (room full)
 //   { miss }   nobody is at this name
 //   { lost }   a host answered, then its tab went away
-function trySlot(slot, done) {
+function trySlot(slot, done, probing = claiming) {
   const p = guestPeer();
   const at = () => {
     if (peer !== p) return;
@@ -698,8 +761,10 @@ function trySlot(slot, done) {
     // must start the handover. Before it, a close just means this name did not answer.
     const dropped = () => {
       if (peer !== p || hostConn !== conn) return;
-      if (settled) { if (joined && !isHost) hostLost(); return; }
-      finish(joined ? { lost: true } : { miss: true });
+      if (settled) { if (joined && !isHost && !probing) hostLost(); return; }
+      // While this tab is opening the room itself, a channel that closes is "nobody is at this name",
+      // not a handover: the name we are holding is the one that just went quiet.
+      finish(joined && !probing ? { lost: true } : { miss: true });
     };
     conn.on('close', dropped);
     conn.on('error', dropped);
@@ -708,18 +773,20 @@ function trySlot(slot, done) {
 }
 
 // Walk the room's names until one answers.
-function trySlots(slot = 1, onDone) {
+function trySlots(slot = 1, onDone, probing = claiming) {
   if (slot > MAX_ROOM_SLOTS) {
     if (onDone) onDone({ miss: true });
     else backToHome(t('errNoRoom'));
     return;
   }
   trySlot(slot, res => {
-    if (res.miss) { trySlots(slot + 1, onDone); return; }
+    if (res.miss) { trySlots(slot + 1, onDone, probing); return; }
     if (res.reject) { backToHome(String(res.reject || t('rejectOther'))); return; }
-    if (res.lost) { hostLost(); return; }
+    // A channel that closed while this tab was only asking "is anybody at this name?" is not a
+    // handover: the caller (claimRoom) decides what to do with the answer.
+    if (res.lost) { if (!probing) hostLost(); else if (onDone) onDone(res); return; }
     if (res.state) {
-      joined = true; joinDeadline = 0;
+      joined = true; joinDeadline = 0; handoverRankAt = -1;
       if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = 0; }
       offline(''); onState(res.state);
     }
@@ -732,9 +799,13 @@ function connectToHost() { trySlots(1); }
 // Where we stand in the room: the order players got into it, which is the order handovers go in.
 function handoverRank(current) {
   const players = current.players || [];
-  // Whoever was hosting is gone; only the players left in line count, so the first of them is 0.
+  // Whoever was hosting is gone; only the players left in the room count, so the first of them is 0.
+  // A player who already left (a host who was missed once, then whose row went quiet) cannot take a
+  // room over, so their row must not push anyone else back either.
   const gone = (players.find(x => x.host && x.pid !== me.pid) || {}).pid;
-  const others = players.filter(x => x.pid !== me.pid && x.pid !== gone);
+  const left = new Set(players.filter(x => x.connected === false).map(x => x.pid));
+  left.add(gone);
+  const others = players.filter(x => x.pid !== me.pid && !left.has(x.pid));
   const order = (state && state.code === current.code && state.players.length === players.length)
     ? state.players.map(x => x.pid) : players.map(x => x.pid);
   const mine = order.indexOf(me.pid);
@@ -747,19 +818,31 @@ function handoverRank(current) {
 // else re-joins it. Nothing is lost: the last state each tab received is the state it keeps.
 function hostLost() {
   if (isHost || !joined || rejected || leftRoom) return;
+  // While this tab is trying to open the room itself, a channel closing is not news: it is the
+  // question "is anybody still at this name?" being answered, not the host leaving again.
+  if (claiming) return;
   hostConn = null;
+  // Who is next in line is decided from the room as it was the moment the host was missed, and kept:
+  // a second notice of the same loss must not push the next player back a place and leave the room
+  // with nobody to open it.
+  if (handoverRankAt < 0) handoverRankAt = handoverRank(state || { code: joinCode, players: [] });
+  // The host who left is not in the room any more, whatever the last state said: showing them as away
+  // is honest, and it keeps everyone else's place in the line from drifting.
+  if (state) {
+    const gone = state.players.find(x => x.host && x.pid !== me.pid);
+    if (gone) { gone.host = false; gone.connected = false; }
+  }
   if (!joinDeadline) joinDeadline = Date.now() + REJOIN_DEADLINE_MS;
   if (Date.now() > joinDeadline) { joined = false; backToHome(t('errLostRoom')); return; }
   offline(t('errHostLeft'));
-  const rank = handoverRank(state || { code: joinCode, players: [] });
   clearTimeout(reconnectTimer);
   reconnectTimer = setTimeout(() => {
     reconnectTimer = 0;
     if (isHost || !joined) return;
     // Whoever is first re-opens the room; the others find whoever got there first, wherever it is.
-    if (rank === 0) claimRoom(1);
+    if (handoverRankAt === 0) claimRoom(1);
     else rejoin();
-  }, rank * HANDOVER_STAGGER_MS + Math.random() * 300);
+  }, handoverRankAt * HANDOVER_STAGGER_MS + Math.random() * 300);
 }
 
 // Look for the room again without ever creating it: a player who is not first in line must not
@@ -782,10 +865,15 @@ function rejoin(tries = 0) {
 function resumeClock() {
   if (!state || state.phase !== 'playing') return;
   clearTimeout(limitTimer); clearTimeout(doneTimer);
-  const elapsed = Math.max(0, Number(state.sinceStartMs) || 0);
-  roundStartAt = Date.now() - elapsed;
-  const left = Math.max(0, state.settings.limit * 1000 + COUNTDOWN_MS - elapsed);
-  limitTimer = setTimeout(hostEndRound, left + 1500);
+  // `sinceStartMs` counts from the start of the round, and the countdown counts as time in it: the
+  // clock the players see begins at zero once the countdown ends, and the round has `limit` seconds
+  // from there. So the time already spent is what has passed since the round's own first instant.
+  // In `sinceStartMs`, zero is the moment the countdown starts and COUNTDOWN_MS is the moment the
+  // race does. A tab that takes over during the countdown has spent none of the round yet.
+  const budget = COUNTDOWN_MS + state.settings.limit * 1000;
+  const spent = Math.min(budget, Math.max(0, Number(state.sinceStartMs) || 0));
+  roundStartAt = Date.now() - spent;
+  limitTimer = setTimeout(hostEndRound, Math.max(0, budget - spent) + 1500);
 }
 
 function send(msg) {
@@ -853,6 +941,21 @@ let seen = { phase: null, round: 0, lang: null, pids: new Set(), done: new Set()
 
 function onState(s) {
   state = s;
+  // The host keeps the room's list of marks; the marks themselves live on the article, so a change
+  // means painting the open page again. Painting only when the list really changed keeps a plain
+  // state broadcast (a click, a camera) from touching the article under the reader.
+  highlights = Array.isArray(s.highlights) ? s.highlights : [];
+  const hiNow = JSON.stringify(highlights.map(h => [h.pid, h.page, h.text, h.before, h.seq]));
+  if (hiNow !== hiPainted) { hiPainted = hiNow; paintHighlights(); }
+  // The host can switch media off for the whole room: every tab then gives its camera back, because
+  // the room's word is the same on every screen. Switching it back on does not turn anyone's camera
+  // on: that stays a private decision, one press per player.
+  if (!allowOf(s).media && localStream) { stopMedia(); toast(t('mediaBlocked')); syncCam(); return; }
+  // Two players can press the camera button at the same instant, both seeing a free place; the room
+  // order settles it, and the one who ends up fifth hands the camera back.
+  if (localStream && !camSeatPids(s).has(me.pid) && s.players.some(p => p.pid === me.pid)) {
+    stopMedia(); toast(t('camFull', { n: MAX_CAMS })); syncCam(); return;
+  }
   // Every fresh state may have changed who has a camera on, and who is reachable where.
   syncCam();
   // The room's language wins on every screen; setLang() redraws, so nothing else is done in this call.
@@ -948,12 +1051,39 @@ function renderLobby() {
   sync($('setLimit'), s.settings.limit);
   sync($('setFactor'), s.settings.factor);
   $('lobbyRule').textContent = ruleText();
+  // The host's switches are live on the host's screen and a plain statement of the rules on every
+  // other; a guest sees what the room is allowed to use before the race starts.
+  const allow = allowOf();
+  for (const [id, key] of [['allowMedia', 'media'], ['allowHi', 'highlight']]) {
+    const box = $(id);
+    box.checked = allow[key];
+    box.disabled = !isHost || state.phase !== 'lobby';
+    box.parentNode.classList.toggle('on', allow[key]);
+  }
+  $('allowBox').classList.toggle('hostView', isHost);
+  const lock = [];
+  if (!allow.media) lock.push(t('allowOffMedia'));
+  if (!allow.highlight) lock.push(t('allowOffHi'));
+  $('allowWait').hidden = isHost || !lock.length;
+  $('allowWait').textContent = lock.join(' · ');
   $('startBtn').hidden = !isHost;
   $('lobbyWait').textContent = isHost
     ? (s.players.length === 1 ? t('startAlone') : '')
     : t('waitingStart', { host: hostName() });
   paintCallTiles();
 }
+// Only the host decides what the room may use, and only from the waiting room, so everybody can see
+// the rules before the race rather than discovering them mid-article.
+function setAllow(key, on) {
+  if (!isHost || !state || state.phase !== 'lobby') return;
+  if (!state.allow) state.allow = { media: true, highlight: true };
+  if (!!state.allow[key] === !!on) return;
+  state.allow[key] = !!on;
+  broadcast();
+  // Switching the camera off for the room also switches it off here, at once.
+  if (key === 'media' && !on && localStream) { stopMedia(); syncCam(); }
+}
+
 function settingsChanged() {
   if (!isHost || !state) return;
   const clamp = (v, lo, hi, d) => Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d;
@@ -964,6 +1094,9 @@ function settingsChanged() {
   broadcast();
 }
 for (const id of ['setRounds', 'setLimit', 'setFactor']) $(id).addEventListener('change', settingsChanged);
+$('allowMedia').addEventListener('change', e => setAllow('media', e.target.checked));
+$('allowHi').addEventListener('change', e => setAllow('highlight', e.target.checked));
+$('hiBtnGame').addEventListener('click', highlightSelected);
 $('startBtn').addEventListener('click', () => { if (isHost) hostStartRound(); });
 // The invite link and the QR code must always agree, so both come from QR.linkFor().
 const inviteLink = () => QR.linkFor(state.code, state.lang);
@@ -1083,6 +1216,14 @@ function paintCamButtons() {
     el.setAttribute('aria-label', el.title);
     el.hidden = !state;
   }
+  const hi = $('hiBtnGame');
+  if (hi) {
+    const open = !!state && state.phase === 'playing' && allowOf().highlight;
+    hi.hidden = !open;
+    hi.classList.toggle('off', !open);
+    hi.title = t(state && !allowOf().highlight ? 'hiBlocked' : 'hiTitle');
+    hi.setAttribute('aria-label', hi.title);
+  }
   for (const id of ['micBtnLobby', 'micBtnGame']) {
     const el = $(id); if (!el) continue;
     el.setAttribute('aria-pressed', String(micOn));
@@ -1095,7 +1236,18 @@ function paintCamButtons() {
 
 async function toggleCam() {
   if (localStream) { stopMedia(); syncCam(); paintCamButtons(); toast(t('camOffToast')); return; }
-  if (await startMedia()) { syncCam(); paintCamButtons(); toast(t('camOnToast')); }
+  // Two reasons a camera cannot go on here, each said plainly rather than by a dead button: the host
+  // has switched media off for the room, or four people already have theirs on.
+  if (!allowOf().media) { toast(t('mediaBlocked')); return; }
+  if (camSeatsLeft() <= 0) { toast(t('camFull', { n: MAX_CAMS })); return; }
+  if (await startMedia()) {
+    // The room may have filled between the press and the permission prompt; if it did, give the
+    // camera straight back rather than push a fifth picture onto everyone.
+    if (camSeatsLeft() <= 0 && !(state && state.players.some(p => p.pid === me.pid && p.cam))) {
+      stopMedia(); paintCamButtons(); toast(t('camFull', { n: MAX_CAMS })); return;
+    }
+    syncCam(); paintCamButtons(); toast(t('camOnToast'));
+  }
 }
 
 function toggleMic() {
@@ -1257,7 +1409,7 @@ function applyAttribution() {
 applyAttribution();
 
 function setLoading(on) { $('loadbar').hidden = !on; pageEl.classList.toggle('loading', on); }
-function clearArticle() { titleEl.textContent = ''; bodyEl.textContent = ''; }
+function clearArticle() { titleEl.textContent = ''; bodyEl.textContent = ''; hiPainted = ''; }
 
 function showArticle(art, frag) {
   const code = art.lang || roomLang();
@@ -1301,8 +1453,114 @@ function showArticle(art, frag) {
   bodyEl.replaceChildren(...doc.body.childNodes);
   $('article').scrollTop = 0;
   if (frag) jump(frag);
+  paintHighlights();
 }
 function jump(id) { const el = shadow.getElementById(id) || shadow.getElementById(id.replace(/ /g, '_')); if (el) el.scrollIntoView(); }
+
+// ---------- highlights ----------
+// A player marks a passage in the article and the whole room sees it picked out in their colour.
+// Only a short description travels — which article, the words, and how far into the page they were —
+// never the article itself, so the mark lands even where Wikipedia rendered the page a little
+// differently on two screens.
+let highlights = [];       // { pid, name, color, page, text, before, seq }
+let hiSeq = 0;             // a fresh number per mark, so the same words can be marked twice
+let hiPainted = '';        // what the article shows now, so a state that changes nothing draws nothing
+
+const HI_CSS = 'mark.wr-hi{background:var(--hi-bg,#ffdd33);color:inherit;padding:0 .06em;border-radius:2px;box-decoration-break:clone;-webkit-box-decoration-break:clone}';
+const normHi = s => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+// Every place a quote appears in the article body, with how far into the text it starts.
+function findAllText(quote) {
+  const want = normHi(quote);
+  const out = [];
+  if (!want) return out;
+  const walker = document.createTreeWalker(bodyEl, NodeFilter.SHOW_TEXT);
+  let node, seen = 0;
+  while ((node = walker.nextNode())) {
+    const raw = node.nodeValue || '';
+    if (raw) {
+      const low = raw.toLowerCase();
+      let i = 0;
+      while ((i = low.indexOf(want, i)) >= 0) { out.push({ node, start: i, end: i + want.length, at: seen + i }); i += want.length; }
+      seen += raw.length;
+    }
+  }
+  return out;
+}
+// Where in this rendering of the article the quote was selected: the stored character count picks
+// between the appearances of the same words.
+function locateQuote(quote, before) {
+  const said = findAllText(quote);
+  if (!said.length) return null;
+  const at = Number(before) || 0;
+  let best = said[0], gap = Math.abs(said[0].at - at);
+  for (const spot of said) { const d = Math.abs(spot.at - at); if (d < gap) { best = spot; gap = d; } }
+  return best;
+}
+// How far into the article's text the selected words begin, stored so the mark can be found again.
+function charsBefore(quote) {
+  const want = normHi(quote);
+  const spot = want ? findAllText(quote)[0] : null;
+  return spot ? spot.at : 0;
+}
+function paintHighlights() {
+  if (!shadow.querySelector('style[data-hi]')) {
+    const st = document.createElement('style');
+    st.dataset.hi = '1';
+    st.textContent = HI_CSS;
+    shadow.insertBefore(st, shadow.firstChild);
+  }
+  // Take the last painting apart, then draw the whole list again from scratch: a handful of marks at
+  // most, and it cannot leave half an old one behind.
+  for (const mark of [...bodyEl.querySelectorAll('mark.wr-hi')]) {
+    const parent = mark.parentNode;
+    while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+    parent.removeChild(mark);
+    parent.normalize();
+  }
+  const page = normTitle((state && state.start) || '');
+  for (const h of highlights) drawHighlight(h, page);
+}
+function drawHighlight(h, page) {
+  if (h.page !== page) return;
+  const spot = locateQuote(h.text, h.before);
+  if (!spot) return;
+  const mark = document.createElement('mark');
+  mark.className = 'wr-hi';
+  mark.dataset.pid = h.pid;
+  mark.dataset.hi = String(h.seq || '');
+  mark.style.setProperty('--hi-bg', colorOf(h));
+  mark.title = h.name || '';
+  try {
+    const range = document.createRange();
+    range.setStart(spot.node, spot.start);
+    range.setEnd(spot.node, spot.end);
+    range.surroundContents(mark);
+  } catch { /* a quote that crosses an element border is left undrawn rather than broken */ }
+}
+
+// The passage the player selected, if it is inside the article and worth sharing.
+function selectionQuote() {
+  const sel = (shadow.getSelection && shadow.getSelection()) || (document.getSelection && document.getSelection()) || window.getSelection();
+  if (!sel || sel.isCollapsed) return '';
+  const text = String(sel.toString() || '');
+  if (normHi(text).length < 4 || text.length > 240) return '';
+  for (let n = sel.anchorNode; n; n = n.parentNode) if (n === bodyEl) return text;
+  return '';
+}
+function canHighlight() {
+  if (!state) return false;
+  if (!allowOf().highlight) { toast(t('hiBlocked')); return false; }
+  if (state.phase !== 'playing') { toast(t('hiPlaying')); return false; }
+  return true;
+}
+function highlightSelected() {
+  if (!canHighlight()) return;
+  const text = selectionQuote();
+  if (!text) { toast(t('hiSelect')); return; }
+  const page = normTitle((state && state.start) || '');
+  send({ t: 'highlight', page, text, before: charsBefore(text) });
+}
 
 function onLink(e) {
   const a = e.target.closest && e.target.closest('a');

@@ -59,6 +59,21 @@ Game9KWikiRace is a static site: plain HTML, CSS and JavaScript with no build st
 
 Every screen has a **QR code** button (home, waiting room, race, results and the final board). It opens a panel with the room's invite link as a QR code, so someone at the table can point a phone camera at the screen and join without typing a code. The code is drawn by [`qr.js`](qr.js), a small self-contained encoder (byte mode, error correction level L, versions 1–10 — plenty for any invite link), so the page keeps loading no libraries. A scanned link carries both the room code and the room's language, and the phone opens the game with the code already filled in.
 
+### The host decides what the room may use
+
+In the waiting room the host has two switches, and every player sees them:
+
+- **Camera and microphone** — the room's own switch on top of each player's private choice. Off means no tab in the room can open a camera, and every camera that is already on is released at once.
+- **Highlighting** — whether players may mark a passage in the article for each other.
+
+A guest can read the switches but not move them, and a room that never touches them allows both.
+
+**Four cameras at a time.** Media goes from every tab to every other tab, so each camera sends one copy of itself per person. Four is the limit that keeps a full room playable: the fifth press is told to wait for a free place (and the place frees the moment anyone turns their camera off).
+
+### Highlighting a passage
+
+During a round, select a passage in the article and press the pencil in the race bar. The whole room sees it picked out in the player's colour, with their name on it. Only a short description travels — which article, the words, and roughly how far into the page they were — so the mark lands even where Wikipedia rendered the page a little differently on two screens. A mark only appears on the article it was made on, and the host's list keeps the last sixty.
+
 ### Camera and microphone
 
 Any player can turn on their camera and microphone while in a room: the buttons sit in the waiting room and in the race bar. It is **off by default** — the browser is only asked for the camera when the button is pressed, and a player who never presses it is never on screen.
@@ -99,6 +114,7 @@ To host your own copy, fork the repo and turn on GitHub Pages for the `main` bra
 - If the host closes or reloads their tab, the room carries on: the next player in line takes it over and everyone reconnects, with the game where it was. Players who joined after the host left keep the same room code. If nobody is left the room is gone, as usual.
 - Connections go directly between browsers. Some strict office or school networks block that; see [a TURN relay](#when-the-network-is-strict-a-turn-relay).
 - Wikipedia limits bursts of requests from one network. The game waits and retries, but a big group on the same Wi-Fi may see slower article loads.
+- The name is set on two lines — **Game9K** above **WikiRace** — so it fits a phone held upright instead of running off the side.
 - Built for desktop. It works on a phone, but the articles are easier to read on a big screen.
 
 ## Credits and license
@@ -108,3 +124,22 @@ Code is released under the [MIT License](LICENSE).
 Article text and images are loaded live from [Wikipedia](https://www.wikipedia.org/) and are available under the [Creative Commons Attribution-ShareAlike 4.0 License](https://creativecommons.org/licenses/by-sa/4.0/). Game9KWikiRace is not affiliated with Wikipedia or the Wikimedia Foundation.
 
 Fonts are [Fredoka](https://fonts.google.com/specimen/Fredoka) and [Lilita One](https://fonts.google.com/specimen/Lilita+One), both under the SIL Open Font License. Vietnamese lettering uses [Baloo 2](https://fonts.google.com/specimen/Baloo+2), which has the Vietnamese glyphs and the same round, chunky look; it is under the SIL Open Font License too.
+
+## Tests
+
+`test/` holds the suites. They drive the real page in jsdom against a fake PeerJS signalling network — real code, real messages, no browser or server needed:
+
+```bash
+cd test && npm install && npm test
+```
+
+| suite | what it holds down |
+| --- | --- |
+| test.js | creating and joining a room, a round raced and scored, the board, play again |
+| test2.js | names, codes, the language belonging to the host, settings, invites |
+| test3.js | the room outliving its host: the next player takes over, twice in a row |
+| test4.js | every file exists, scripts load in order, every id and every word is there |
+| test5.js | the article: what is stripped, what is clickable, what a click counts |
+| test6.js | the QR encoder's structure, and the dialog's link agreeing with the copy button |
+| test7.js | a crashed host still holding the first name; the room moving to a backup name |
+| test8.js | camera and microphone, the four-camera rule, the host's switches, highlighting, handover with faces on |
