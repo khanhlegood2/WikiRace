@@ -1,13 +1,13 @@
-# WikiRace
+# Game9KWikiRace
 
 A party game for desktop browsers. Everyone starts on the same Wikipedia article and races to reach another one, using only the links in the text. It plays in English or Vietnamese.
 
-**Play it:** https://haydenschmitty.github.io/WikiRace/
+**Play it:** https://khanhlegood2.github.io/WikiRace/
 
 ## How a game works
 
 1. One person creates a room and shares the four-letter code (or the invite link).
-2. Everyone else joins from their own computer. Up to 12 players.
+2. Everyone else joins from their own computer or phone. Up to 12 players — and joining is open at any time, including mid-race.
 3. Each round picks a random start article and a random target from a pool of about 1,550 well-known articles (about 450 in Vietnamese mode).
 4. Click links until you land on the target. An overlay shows the timer and every player's click count as it happens.
 5. After each round you see everyone's clicks, time, score and the path they took.
@@ -31,9 +31,11 @@ score = clicks + factor × seconds
 
 Lowest score wins. The host sets the factor ("points per second", 0.1 by default), the number of rounds and the time limit. A player who has not arrived when the time limit runs out is scored at the full time limit plus 10 points.
 
+A player who joins while a round is already running starts on the same article as everyone else and gets whatever time is left. If they do not reach the target, that round simply does not score them — a late arrival never takes a DNF — and they are counted normally from the next round on.
+
 ## How it is built
 
-WikiRace is a static site: plain HTML, CSS and JavaScript with no build step and no server of its own.
+Game9KWikiRace is a static site: plain HTML, CSS and JavaScript with no build step and no server of its own.
 
 - **Rooms** use [PeerJS](https://peerjs.com/) (WebRTC). The host's tab holds the game state and sends it to every guest. PeerJS's free public broker is only used to introduce the browsers to each other.
 - **Articles** come from Wikipedia's public API (`action=parse`) and are rendered inside the page, so every link click can be counted. Only links to other articles are clickable.
@@ -75,6 +77,6 @@ To host your own copy, fork the repo and turn on GitHub Pages for the `main` bra
 
 Code is released under the [MIT License](LICENSE).
 
-Article text and images are loaded live from [Wikipedia](https://www.wikipedia.org/) and are available under the [Creative Commons Attribution-ShareAlike 4.0 License](https://creativecommons.org/licenses/by-sa/4.0/). WikiRace is not affiliated with Wikipedia or the Wikimedia Foundation.
+Article text and images are loaded live from [Wikipedia](https://www.wikipedia.org/) and are available under the [Creative Commons Attribution-ShareAlike 4.0 License](https://creativecommons.org/licenses/by-sa/4.0/). Game9KWikiRace is not affiliated with Wikipedia or the Wikimedia Foundation.
 
 Fonts are [Fredoka](https://fonts.google.com/specimen/Fredoka) and [Lilita One](https://fonts.google.com/specimen/Lilita+One), both under the SIL Open Font License. Vietnamese lettering uses [Baloo 2](https://fonts.google.com/specimen/Baloo+2), which has the Vietnamese glyphs and the same round, chunky look; it is under the SIL Open Font License too.
