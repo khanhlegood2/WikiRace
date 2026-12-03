@@ -374,7 +374,6 @@ function show(id) { for (const s of SCREENS) $(s).hidden = s !== id; }
 
 // What we had already seen in the previous state, so sounds and animations fire once per change.
 let seen = { phase: null, round: 0, lang: null, pids: new Set(), done: new Set() };
-const headlineLang = () => (state && LANGS[state.lang] ? state.lang : lang);
 
 function onState(s) {
   state = s;
