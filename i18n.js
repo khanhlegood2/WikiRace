@@ -22,6 +22,10 @@ const STRINGS = {
 
     roomCode: 'Room code',
     copyLink: 'Copy invite link',
+    scanTitle: 'Scan to join',
+    scanHint: 'Point a phone camera at the code to open this room there. No code yet? The camera still opens the game, ready for one.',
+    scanBtn: 'QR code',
+    scanClose: 'Close',
     playersOne: 'Just you so far',
     players: '{n} players in the room',
     host: 'host',
@@ -43,6 +47,7 @@ const STRINGS = {
 
     roundOf: 'Round {n} of {total}',
     endRound: 'End round',
+    scanPlay: 'Join by QR',
     startAt: 'Start at',
     getTo: 'Get to',
 
@@ -73,6 +78,7 @@ const STRINGS = {
     noneTitle: 'Nobody reached a target',
     noneHow: 'Fastest and fewest clicks go unawarded this game.',
     playAgain: 'Play again',
+    scanLater: 'The race is on, so a scanned phone joins the next game, not this round.',
     waitingAgain: 'Waiting for {host} to start another game.',
 
     rule: 'Score = clicks + {factor} × seconds. Lowest score wins. Anyone who has not arrived after {limit} {word} is scored at the full time limit plus {penalty} points.',
@@ -122,6 +128,10 @@ const STRINGS = {
 
     roomCode: 'Mã phòng',
     copyLink: 'Sao chép liên kết mời',
+    scanTitle: 'Quét mã để vào phòng',
+    scanHint: 'Đưa camera điện thoại vào mã QR để mở phòng này trên máy đó. Chưa có mã phòng? Camera vẫn mở được game để nhập mã.',
+    scanBtn: 'Mã QR',
+    scanClose: 'Đóng',
     playersOne: 'Mới chỉ có bạn',
     players: '{n} người chơi trong phòng',
     host: 'chủ phòng',
@@ -143,6 +153,7 @@ const STRINGS = {
 
     roundOf: 'Vòng {n}/{total}',
     endRound: 'Kết thúc vòng',
+    scanPlay: 'Vào bằng mã QR',
     startAt: 'Xuất phát từ',
     getTo: 'Đến được',
 
@@ -173,6 +184,7 @@ const STRINGS = {
     noneTitle: 'Không ai về đích',
     noneHow: 'Trận này không có giải nhanh nhất và ít nhấp nhất.',
     playAgain: 'Chơi lại',
+    scanLater: 'Trận đang diễn ra, nên máy quét mã sẽ vào ván sau chứ không vào vòng này.',
     waitingAgain: 'Đang đợi {host} bắt đầu trận mới.',
 
     rule: 'Điểm = số lần nhấp + {factor} × số giây. Điểm thấp nhất thắng. Ai chưa về đích sau {limit} {word} sẽ bị tính trọn thời gian giới hạn cộng thêm {penalty} điểm.',
@@ -220,11 +232,17 @@ const SERVER_STRINGS = {
 const LANG_STORE_KEY = 'wr-lang';
 const readLang = () => { try { return localStorage.getItem(LANG_STORE_KEY); } catch { return null; } };
 const writeLang = l => { try { localStorage.setItem(LANG_STORE_KEY, l); } catch {} };
+// A scanned invite link carries the room's language, so the phone opens in it: ?lang=vi.
+const LINK_LANG = (() => {
+  try { return new URLSearchParams(location.search).get('lang'); } catch { return null; }
+})();
 const STORED_LANG = readLang();
-const INITIAL_LANG = LANGS[STORED_LANG] ? STORED_LANG
+const INITIAL_LANG = LANGS[LINK_LANG] ? LINK_LANG
+  : LANGS[STORED_LANG] ? STORED_LANG
   : (String(navigator.language || '').toLowerCase().startsWith('vi') ? 'vi' : 'en');
 
 let lang = INITIAL_LANG;
+if (LANGS[LINK_LANG] && LINK_LANG !== STORED_LANG) writeLang(LINK_LANG);
 
 // t('key', { name: 'An' }) — a missing key falls back to English, then to the key itself
 function t(key, vars) {
