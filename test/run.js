@@ -10,7 +10,11 @@ let bad = 0;
 for (const suite of suites) {
   const r = spawnSync(process.execPath, [path.join(dir, suite)], { cwd: dir, encoding: 'utf8', timeout: 300000 });
   const out = (r.stdout || '') + (r.stderr || '');
-  const summary = (out.match(/(\d+)\/(\d+) pass/) || [])[1] && (out.match(/(\d+)\/(\d+) pass/)[0]) || (r.status === 0 ? 'ok' : 'FAILED');
+  // A suite may print more than one summary (a file with two scenarios): add them up.
+  const found = [...out.matchAll(/(\d+)\/(\d+) pass/g)];
+  const summary = found.length
+    ? `${found.reduce((a, m) => a + +m[1], 0)}/${found.reduce((a, m) => a + +m[2], 0)} pass`
+    : (r.status === 0 ? 'ok' : 'FAILED');
   const fails = out.split('\n').filter(l => l.startsWith('FAIL'));
   console.log(`${suite.padEnd(11)} ${summary}`);
   for (const f of fails) console.log('   ' + f);

@@ -172,7 +172,7 @@ function newPlayer(pid, name, host) {
   // without routing media through the host; `cam` says whether they have media switched on.
   // `since` is the round a player is scored from. Joining in the waiting room or between rounds
   // means starting from the round about to be played, which is one past the one on the board.
-  return { pid, name, host, color, peerId: '', cam: false, connected: true, clicks: 0, path: [], finished: false, timeMs: null, since: state.phase === 'results' ? state.round + 1 : state.round };
+  return { pid, name, host, color, peerId: '', cam: false, connected: true, clicks: 0, path: [], finished: false, timeMs: null, since: state.phase === 'results' ? state.round + 1 : state.round, joinedAt: 0 };
 }
 
 // ---------- camera and microphone ----------
@@ -418,7 +418,12 @@ function hostJoin(conn, msg) {
     // "play again" like everyone else.
     if (state.phase === 'playing') p.path = [state.start];
     if (state.phase !== 'lobby') late = true;
-    p.since = state.round;      // joining mid-round: this round is theirs from now on, scored at its end
+    // Joining mid-round puts this newcomer in the round that is running: they start from the same
+    // article, their clock starts now (not at the countdown), and if they reach the target in the
+    // time that is left it counts on this round's board. If they do not, they are not scored — a
+    // late arrival never eats a did-not-finish they never had time to avoid.
+    p.since = state.round - 1;
+    p.joinedAt = state.phase === 'playing' ? Date.now() : 0;
     p.host = false;
     p.peerId = String(msg.peerId || '').slice(0, 64);
     state.players.push(p);
@@ -542,7 +547,7 @@ function hostStartRound() {
   // A fresh round scores everyone who is here for it, late arrivals included.
   for (const p of state.players) if (p.connected) p.since = state.round - 1;
   roundStartAt = Date.now() + COUNTDOWN_MS;
-  for (const p of state.players) { p.clicks = 0; p.path = [a]; p.finished = false; p.timeMs = null; }
+  for (const p of state.players) { p.clicks = 0; p.path = [a]; p.finished = false; p.timeMs = null; p.joinedAt = 0; }
   clearTimeout(limitTimer); clearTimeout(doneTimer);
   limitTimer = setTimeout(hostEndRound, COUNTDOWN_MS + state.settings.limit * 1000 + 1500);
   broadcast();
@@ -560,15 +565,16 @@ function hostEndRound() {
   if (state.phase !== 'playing') return;
   clearTimeout(limitTimer); clearTimeout(doneTimer);
   const { factor, limit } = state.settings;
-  // Everyone who was here for this round is scored, and so is anyone who arrived at the target. A
-  // player who joined mid-round without clicking anything did not race it, so it does not score
-  // them — but the round they joined in for is behind them and the next one counts.
+  // Everyone who raced this round is scored: the players who were here for it, anyone who arrived at
+  // the target, and anyone who joined mid-round and got far enough to click. A player who arrived
+  // mid-round and reached the target in the time that was left counts here too — on the clock they
+  // actually had, not on the room's full limit.
   // A round nobody appears in still gets a (lone) row, so every board has someone on it.
   const racing = state.players.filter(p => p.since < state.round || p.finished || p.clicks > 0);
   const results = (racing.length ? racing : state.players.slice(0, 1))
     .map(p => {
-      const secs = p.finished ? p.timeMs / 1000 : limit;
-      return { pid: p.pid, name: p.name, color: p.color, clicks: p.clicks, secs, finished: p.finished, path: p.path, score: p.clicks + factor * secs + (p.finished ? 0 : DNF_PENALTY) };
+      const secs = p.finished ? (p.timeMs / 1000) : limit;
+      return { pid: p.pid, name: p.name, color: p.color, clicks: p.clicks, secs, finished: p.finished, late: !!p.joinedAt, path: p.path, score: p.clicks + factor * secs + (p.finished ? 0 : DNF_PENALTY) };
     });
   state.history.push({ start: state.start, target: state.target, lang: state.lang, results });
   state.phase = 'results';
@@ -1125,16 +1131,28 @@ for (const id of ['homeQrBtn', 'lobbyQrBtn', 'gameQrBtn', 'resQrBtn', 'finQrBtn'
 
 // ---------- the race ----------
 let localRound = 0, t0 = 0, my = null, busy = false, tickId = 0, lastCd = null;
+// When this tab's own clock started because the player arrived mid-round (0 when they have been in
+// the round from the start), so a clock that starts at zero is not mistaken for a countdown.
+let lateStart = 0;
 
 function beginRound(s) {
   localRound = s.round;
   const code = s.lang || lang;
-  t0 = performance.now() - s.sinceStartMs;
   const mine = s.players.find(p => p.pid === me.pid) || {};
+  // The room's clock started at the countdown. A player who walked in midway gets their own clock
+  // instead, starting when they arrived, and it runs for the same time limit — the advantage of
+  // having been there from the start is that your clicks are already counted, not that your clock
+  // is shorter. (A player who arrived after the countdown and has been scored since then is not a
+  // late arrival any more and uses the room's clock.)
+  const late = liveLate(s, mine);
+  lateStart = late ? Date.now() : 0;
+  t0 = late ? performance.now() : performance.now() - s.sinceStartMs;
   my = {
     clicks: mine.clicks || 0,
     path: mine.path && mine.path.length ? mine.path.slice() : [s.start],
-    finished: !!mine.finished, timeMs: mine.timeMs, timeUp: false,
+    finished: !!mine.finished, timeMs: mine.timeMs,
+    // A late arrival cannot run out of time: their clock starts with them.
+    timeUp: false,
   };
   busy = false; lastCd = null;
   $('banner').hidden = true;
@@ -1160,10 +1178,15 @@ function beginRound(s) {
   tick();
 }
 
+// Is this player joining a round that is already running? The room says so with `joinedAt`: the host
+// stamps it when someone walks in mid-round, and a new round clears it for everybody.
+const liveLate = (s, mine) => !!(s && s.phase === 'playing' && mine && mine.joinedAt);
+
 function tick() {
   if (!state || state.phase !== 'playing' || !my) return;
   const el = performance.now() - t0, limitMs = state.settings.limit * 1000;
-  $('countdown').hidden = el >= 0;
+  // A player who arrived mid-round has no countdown to wait for: their clock is already running.
+  $('countdown').hidden = el >= 0 || !!lateStart;
   if (el < 0) {
     const n = Math.ceil(-el / 1000);
     if (n !== lastCd) {
@@ -1574,13 +1597,19 @@ shadow.addEventListener('click', onLink);
 shadow.addEventListener('auxclick', onLink);
 
 // ---------- round results ----------
+// Every player's races added up. `rounds` is how many of the room's rounds actually scored this
+// player: someone who joined halfway has a smaller number here, which is what lets the final board
+// compare averages rather than totals — a player who raced two rounds well can outrank one who
+// raced five rounds badly, and nobody is punished for having been in the room from the start.
 function totals(s) {
   const m = new Map();
   for (const h of s.history) for (const r of h.results) {
-    const t2 = m.get(r.pid) || { pid: r.pid, name: r.name, color: r.color, clicks: 0, secs: 0, score: 0, finishes: 0 };
-    t2.name = r.name; t2.clicks += r.clicks; t2.secs += r.secs; t2.score += r.score; t2.finishes += r.finished ? 1 : 0;
+    const t2 = m.get(r.pid) || { pid: r.pid, name: r.name, color: r.color, rounds: 0, clicks: 0, secs: 0, score: 0, finishes: 0 };
+    t2.name = r.name; t2.rounds += 1; t2.clicks += r.clicks; t2.secs += r.secs; t2.score += r.score; t2.finishes += r.finished ? 1 : 0;
     m.set(r.pid, t2);
   }
+  // The mean score of the rounds this player raced: the number the board is ordered by.
+  for (const t2 of m.values()) t2.avg = t2.rounds ? t2.score / t2.rounds : 0;
   return [...m.values()];
 }
 const stat = (value, label, cls = '') => `<div class="stat ${cls}"><b>${value}</b><small>${label}</small></div>`;
@@ -1602,7 +1631,7 @@ function renderResults(entered) {
       ${stat(fmtNum(r.clicks), w('click', r.clicks))}
       ${r.finished ? stat(r.secs.toFixed(1), t('seconds')) : stat(`<span class="dnf">${esc(t('dnf'))}</span>`, t('outOfTime'))}
       ${stat(fmtScore(r.score), t('points'), 'score')}
-      ${stat(fmtScore(tot.get(r.pid).score), t('totalSoFar'), 'total')}
+      ${stat(fmtScore(tot.get(r.pid).avg), t('avgSoFar'), 'total')}
     </li>`;
   }).join('');
   $('resRule').textContent = ruleText();
@@ -1619,11 +1648,13 @@ $('nextBtn').addEventListener('click', () => { if (isHost) hostNext(); });
 const BOLT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 1.5 4 14h6.5l-1.5 8.5L19 9.5h-6.5z" fill="#0d1233"/></svg>';
 function renderFinal(entered) {
   const s = state, all = totals(s), n = s.history.length;
-  const byScore = [...all].sort((a, b) => a.score - b.score);
+  // The final board is ordered by the average round, not the total: a player who joined late has
+  // fewer rounds behind them, and comparing totals would simply rank the room by who arrived first.
+  const byScore = [...all].sort((a, b) => a.avg - b.avg || b.finishes - a.finishes || a.clicks - b.clicks);
   const best = key => [...all].sort((a, b) => b.finishes - a.finishes || a[key] - b[key])[0];
   const win = byScore[0], fast = best('secs'), few = best('clicks');
   $('finTitle').textContent = t('wins', { name: win.name });
-  $('finSub').textContent = t('winsSub', { points: fmtScore(win.score), rounds: numWord(n, 'round') });
+  $('finSub').textContent = t('winsSub', { points: fmtScore(win.avg), rounds: numWord(win.rounds, 'round') });
   $('finSupers').innerHTML = fast.finishes === 0
     ? `<div class="award none"><p class="name">${esc(t('noneTitle'))}</p><p class="how">${esc(t('noneHow'))}</p></div>`
     : `<div class="award"><span class="ico">${BOLT}</span><p class="what">${esc(t('fastest'))}</p><p class="name">${esc(fast.name)}</p><p class="how">${esc(t('fastestHow', { secs: fast.secs.toFixed(1), n: fmtNum(n), word: w('round', n) }))}</p></div>
@@ -1633,10 +1664,10 @@ function renderFinal(entered) {
   body.innerHTML = byScore.map((x, i) => `<li class="row" style="--c:${colorOf(x)};--i:${i + 4}">
       <span class="rank">${i + 1}</span>
       <div class="who">${whoLine(x)}</div>
-      ${stat(`${x.finishes}/${n}`, t('finished'))}
+      ${stat(`${x.finishes}/${x.rounds}`, t('finished'))}
       ${stat(fmtNum(x.clicks), w('click', x.clicks))}
       ${stat(x.secs.toFixed(1), t('seconds'))}
-      ${stat(fmtScore(x.score), t('points'), 'score')}
+      ${stat(fmtScore(x.avg), t('pointsPerRound'), 'score')}
     </li>`).join('');
   $('finRule').textContent = ruleText();
   $('againBtn').hidden = !isHost;
