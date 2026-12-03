@@ -1,4 +1,4 @@
-// WikiRace QR codes: a tiny QR encoder (byte mode, error correction level L) and the widget that
+// Game9KWikiRace QR codes: a tiny QR encoder (byte mode, error correction level L) and the widget that
 // puts a room's invite link on screen. Self-contained: no library, no network, no build step.
 'use strict';
 
@@ -341,9 +341,10 @@ const QR = (() => {
 
     function refresh() {
       const code = getCode();
-      // Mid-race and after it, a new phone can only join the next game, so say so instead of
-      // promising a seat that the host would have to refuse.
-      hint.textContent = screen() === 'lobby' || screen() === 'home' ? t('scanHint') : t('scanLater');
+      // Scanning works on every screen: a phone that joins mid-race starts from the same article
+      // and is scored from the next round, which is what the panel says while the race is on.
+      const live = screen() === 'home' || screen() === 'lobby';
+      hint.textContent = live ? t('scanHint') : t('scanLater');
       codeEl.textContent = code;
       codeEl.parentElement.hidden = !code;
       paint();

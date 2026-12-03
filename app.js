@@ -1,5 +1,5 @@
 'use strict';
-/* WikiRace: a frontend-only party game.
+/* Game9KWikiRace: a frontend-only party game.
    The host's tab holds the game state and sends it to every guest over WebRTC (PeerJS).
    Articles come from Wikipedia's API and are rendered in the page so link clicks can be counted.
    POOL (the list of possible start and target articles) is defined in pool.js.
@@ -122,7 +122,9 @@ function newState(code) {
 function newPlayer(pid, name, host) {
   const taken = new Set(state.players.map(p => p.color));
   let color = 0; while (taken.has(color) && color < COLORS.length - 1) color++;
-  return { pid, name, host, color, connected: true, clicks: 0, path: [], finished: false, timeMs: null };
+  // `since` is the round a player is scored from, and only hostStartRound moves it. Anyone joining
+  // after that round has begun has it behind them: this round does not score them, the next one does.
+  return { pid, name, host, color, connected: true, clicks: 0, path: [], finished: false, timeMs: null, since: state.round };
 }
 function uniqueName(name) {
   let n = name, i = 2;
@@ -164,10 +166,20 @@ function hostJoin(conn, msg) {
   let p = state.players.find(x => x.pid === pid);
   const copy = SERVER_STRINGS[roomLang()] || SERVER_STRINGS.en;
   const reject = reason => { conn.send({ t: 'reject', reason }); setTimeout(() => conn.close(), 600); };
+  let late = false;
   if (!p) {
-    if (state.phase !== 'lobby') return reject(copy.started);
     if (state.players.length >= MAX_PLAYERS) return reject(copy.full);
     p = newPlayer(pid, uniqueName(String(msg.name || '').trim().slice(0, 20) || copy.defaultName), false);
+    // Anyone may join after the start. A newcomer dropped into a round already running starts on
+    // the same article as everyone else and may try to reach the target in the time that is left;
+    // if they do not make it, that round simply does not score them (see hostEndRound), so a late
+    // arrival never eats a DNF. `since` holds the round they are scored from: joining between
+    // rounds means being counted from the round about to start, joining during one leaves that
+    // round behind them. On the final board there is nothing left to race, so they wait for
+    // "play again" like everyone else.
+    if (state.phase === 'playing') p.path = [state.start];
+    if (state.phase !== 'lobby') late = true;
+    p.since = state.phase === 'results' ? state.round - 1 : state.round;
     state.players.push(p);
   } else {
     const old = conns.get(pid);
@@ -177,6 +189,8 @@ function hostJoin(conn, msg) {
   conn.pid = pid;
   conns.set(pid, conn);
   broadcast();
+  // only the newcomer needs the explanation, and only once per connection
+  if (late && conn.open) conn.send({ t: 'late' });
 }
 
 function hostDrop(conn) {
@@ -231,6 +245,8 @@ function hostStartRound() {
   state.nextStart = state.nextTarget = null;
   state.round++;
   state.start = a; state.target = b; state.phase = 'playing';
+  // A fresh round scores everyone who is here for it, late arrivals included.
+  for (const p of state.players) if (p.connected) p.since = state.round;
   roundStartAt = Date.now() + COUNTDOWN_MS;
   for (const p of state.players) { p.clicks = 0; p.path = [a]; p.finished = false; p.timeMs = null; }
   clearTimeout(limitTimer); clearTimeout(doneTimer);
@@ -239,7 +255,10 @@ function hostStartRound() {
 }
 
 function hostCheckDone() {
-  const active = state.players.filter(p => p.connected);
+  // End the round early only when everyone who is racing this round has arrived. A player who
+  // joined mid-round is not counted here: their clock never started, so waiting for them would
+  // hold the room up for a round they were never part of.
+  const active = state.players.filter(p => p.connected && (p.since < state.round || p.finished));
   if (active.length && active.every(p => p.finished)) { clearTimeout(doneTimer); doneTimer = setTimeout(hostEndRound, 1800); }
 }
 
@@ -247,23 +266,31 @@ function hostEndRound() {
   if (state.phase !== 'playing') return;
   clearTimeout(limitTimer); clearTimeout(doneTimer);
   const { factor, limit } = state.settings;
-  const results = state.players.map(p => {
-    const secs = p.finished ? p.timeMs / 1000 : limit;
-    return { pid: p.pid, name: p.name, color: p.color, clicks: p.clicks, secs, finished: p.finished, path: p.path, score: p.clicks + factor * secs + (p.finished ? 0 : DNF_PENALTY) };
-  });
+  // A round nobody appears in still gets a (lone) row, so every board has someone on it.
+  const racing = state.players.filter(p => p.since < state.round || p.finished);
+  const results = (racing.length ? racing : state.players.slice(0, 1))
+    .map(p => {
+      const secs = p.finished ? p.timeMs / 1000 : limit;
+      return { pid: p.pid, name: p.name, color: p.color, clicks: p.clicks, secs, finished: p.finished, path: p.path, score: p.clicks + factor * secs + (p.finished ? 0 : DNF_PENALTY) };
+    });
   state.history.push({ start: state.start, target: state.target, lang: state.lang, results });
   state.phase = 'results';
   broadcast();
 }
 
 function hostNext() {
-  if (state.round >= state.settings.rounds) { state.phase = 'final'; broadcast(); }
+  if (state.round >= state.settings.rounds) {
+    state.phase = 'final';
+    for (const p of state.players) p.since = 0;     // "play again" starts a clean board
+    broadcast();
+  }
   else hostStartRound();
 }
 
 function hostPlayAgain() {
   state.history = []; state.round = 0; state.phase = 'lobby';
   state.players = state.players.filter(p => p.connected);
+  for (const p of state.players) p.since = 0;
   hostComposeRound();
   broadcast();
 }
@@ -300,6 +327,7 @@ function connectToHost() {
   conn.on('data', msg => {
     if (!msg || typeof msg !== 'object') return;
     if (msg.t === 'state') { joined = true; reconnectTries = 0; offline(''); onState(msg.state); }
+    else if (msg.t === 'late') toast(t('joinedLate'));
     else if (msg.t === 'reject') { rejected = true; homeError(String(msg.reason || t('rejectOther'))); }
   });
   conn.on('close', () => { clearTimeout(timer); if (joined && !rejected && hostConn === conn) scheduleReconnect(); });
@@ -821,7 +849,10 @@ function renderResults(entered) {
   $('resRule').textContent = ruleText();
   $('nextBtn').hidden = !isHost;
   $('nextBtn').textContent = last ? t('showFinal') : t('startRound', { n: n + 1 });
-  $('resWait').textContent = isHost ? '' : t(last ? 'waitingFinal' : 'waitingNext', { host: hostName() });
+  // A player who arrived after this round began has no entry in it: say so, rather than letting
+  // them wonder where their name went.
+  $('resWait').textContent = !h.results.some(r => r.pid === me.pid) ? t('noRoundForYou')
+    : isHost ? '' : t(last ? 'waitingFinal' : 'waitingNext', { host: hostName() });
 }
 $('nextBtn').addEventListener('click', () => { if (isHost) hostNext(); });
 

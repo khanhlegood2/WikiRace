@@ -1,9 +1,9 @@
-// WikiRace languages: every word the players see, in English and Vietnamese.
+// Game9KWikiRace languages: every word the players see, in English and Vietnamese.
 'use strict';
 
 const LANGS = {
-  en: { label: 'English', short: 'EN', htmlLang: 'en', wiki: 'en', wikiHost: 'en.wikipedia.org', mainPage: 'Main Page', title: 'WikiRace', desc: 'A party game for desktop browsers. Race your friends from one Wikipedia article to another using only the links.' },
-  vi: { label: 'Tiếng Việt', short: 'VI', htmlLang: 'vi', wiki: 'vi', wikiHost: 'vi.wikipedia.org', mainPage: 'Trang Chính', title: 'WikiRace – Đua Wiki', desc: 'Trò chơi đua chữ cho trình duyệt máy tính. Đua cùng bạn bè từ bài viết Wikipedia này sang bài khác, chỉ dùng các liên kết.' },
+  en: { label: 'English', short: 'EN', htmlLang: 'en', wiki: 'en', wikiHost: 'en.wikipedia.org', mainPage: 'Main Page', title: 'Game9KWikiRace', desc: 'A party game for desktop browsers. Race your friends from one Wikipedia article to another using only the links.' },
+  vi: { label: 'Tiếng Việt', short: 'VI', htmlLang: 'vi', wiki: 'vi', wikiHost: 'vi.wikipedia.org', mainPage: 'Trang Chính', title: 'Game9KWikiRace – Đua Wiki', desc: 'Trò chơi đua chữ cho trình duyệt máy tính. Đua cùng bạn bè từ bài viết Wikipedia này sang bài khác, chỉ dùng các liên kết.' },
 };
 
 // {name}-style placeholders are filled in by t(). Words that change form with a number
@@ -18,7 +18,7 @@ const STRINGS = {
     codePlaceholder: 'Code',
     codeLabel: 'Room code',
     joinBtn: 'Join',
-    foot: 'Articles load live from Wikipedia and are available under the Creative Commons Attribution-ShareAlike 4.0 License. WikiRace is not affiliated with Wikipedia or the Wikimedia Foundation.',
+    foot: 'Articles load live from Wikipedia and are available under the Creative Commons Attribution-ShareAlike 4.0 License. Game9KWikiRace is not affiliated with Wikipedia or the Wikimedia Foundation.',
 
     roomCode: 'Room code',
     copyLink: 'Copy invite link',
@@ -44,6 +44,7 @@ const STRINGS = {
     startRace: 'Start the race',
     startAlone: 'You can start alone to try it out, or wait for friends to join.',
     waitingStart: 'Waiting for {host} to start the race.',
+    joinedLate: 'You are in! The round is already running: start from the same article and try to reach the target with the time that is left. If you miss it, this round does not score you, and you are counted from the next one.',
 
     roundOf: 'Round {n} of {total}',
     endRound: 'End round',
@@ -64,6 +65,7 @@ const STRINGS = {
     showFinal: 'Show final results',
     waitingNext: 'Waiting for {host} to start the next round.',
     waitingFinal: 'Waiting for {host} to show the final results.',
+    noRoundForYou: 'You joined after this round began, so it does not score you. You are in from the next round on.',
     doneLine: '{clicks} in {secs}s',
 
     wins: '{name} wins!',
@@ -78,10 +80,10 @@ const STRINGS = {
     noneTitle: 'Nobody reached a target',
     noneHow: 'Fastest and fewest clicks go unawarded this game.',
     playAgain: 'Play again',
-    scanLater: 'The race is on, so a scanned phone joins the next game, not this round.',
+    scanLater: 'The race is on: a phone that scans now still gets in, and is scored from the next round.',
     waitingAgain: 'Waiting for {host} to start another game.',
 
-    rule: 'Score = clicks + {factor} × seconds. Lowest score wins. Anyone who has not arrived after {limit} {word} is scored at the full time limit plus {penalty} points.',
+    rule: 'Score = clicks + {factor} × seconds. Lowest score wins. Anyone who has not arrived after {limit} {word} is scored at the full time limit plus {penalty} points. Anyone may join at any time: a late arrival starts from the same article and their clock starts with the next round.',
     madeIt: '{name} made it in {n} {word}.',
     reached: 'You reached {target} in {n} {word} and {secs} seconds. Waiting for everyone else.',
     timeUp: 'Time is up. Adding up the scores.',
@@ -105,7 +107,7 @@ const STRINGS = {
     errNoRoom: 'No room has that code. Check it with your host.',
     errConnect: 'Could not connect. Check your internet connection and try again.',
     errUnreachable: 'Could not reach that room. Some networks block direct connections between browsers; try a different network.',
-    rejectStarted: 'That game has already started. Ask the host to add you next game.',
+
     rejectFull: 'That room is full.',
     rejectOther: 'The host turned down the connection.',
     errLostRoom: 'Lost the room. The host may have closed their tab.',
@@ -124,7 +126,7 @@ const STRINGS = {
     codePlaceholder: 'Mã',
     codeLabel: 'Mã phòng',
     joinBtn: 'Vào phòng',
-    foot: 'Bài viết được tải trực tiếp từ Wikipedia và phát hành theo giấy phép Creative Commons Attribution-ShareAlike 4.0. WikiRace không liên kết với Wikipedia hay Quỹ Wikimedia.',
+    foot: 'Bài viết được tải trực tiếp từ Wikipedia và phát hành theo giấy phép Creative Commons Attribution-ShareAlike 4.0. Game9KWikiRace không liên kết với Wikipedia hay Quỹ Wikimedia.',
 
     roomCode: 'Mã phòng',
     copyLink: 'Sao chép liên kết mời',
@@ -150,6 +152,7 @@ const STRINGS = {
     startRace: 'Bắt đầu cuộc đua',
     startAlone: 'Bạn có thể bắt đầu một mình để thử, hoặc đợi bạn bè vào chơi.',
     waitingStart: 'Đang đợi {host} bắt đầu cuộc đua.',
+    joinedLate: 'Bạn đã vào phòng! Vòng đang chạy: hãy bắt đầu từ bài viết chung và cố về đích trong thời gian còn lại. Nếu không kịp, vòng này không tính điểm cho bạn, và bạn được tính từ vòng sau.',
 
     roundOf: 'Vòng {n}/{total}',
     endRound: 'Kết thúc vòng',
@@ -170,6 +173,7 @@ const STRINGS = {
     showFinal: 'Xem kết quả chung cuộc',
     waitingNext: 'Đang đợi {host} bắt đầu vòng tiếp theo.',
     waitingFinal: 'Đang đợi {host} công bố kết quả chung cuộc.',
+    noRoundForYou: 'Bạn vào sau khi vòng này bắt đầu nên vòng này không tính điểm cho bạn. Bạn sẽ được tính từ vòng sau.',
     doneLine: '{clicks} trong {secs} giây',
 
     wins: '{name} thắng!',
@@ -184,10 +188,10 @@ const STRINGS = {
     noneTitle: 'Không ai về đích',
     noneHow: 'Trận này không có giải nhanh nhất và ít nhấp nhất.',
     playAgain: 'Chơi lại',
-    scanLater: 'Trận đang diễn ra, nên máy quét mã sẽ vào ván sau chứ không vào vòng này.',
+    scanLater: 'Trận đang diễn ra: quét bây giờ vẫn vào được phòng, và được tính điểm từ vòng sau.',
     waitingAgain: 'Đang đợi {host} bắt đầu trận mới.',
 
-    rule: 'Điểm = số lần nhấp + {factor} × số giây. Điểm thấp nhất thắng. Ai chưa về đích sau {limit} {word} sẽ bị tính trọn thời gian giới hạn cộng thêm {penalty} điểm.',
+    rule: 'Điểm = số lần nhấp + {factor} × số giây. Điểm thấp nhất thắng. Ai chưa về đích sau {limit} {word} sẽ bị tính trọn thời gian giới hạn cộng thêm {penalty} điểm. Ai cũng có thể vào phòng bất cứ lúc nào: người vào sau bắt đầu từ bài viết chung và đồng hồ của họ chạy từ vòng kế tiếp.',
     madeIt: '{name} đã về đích với {n} {word}.',
     reached: 'Bạn đã đến {target} chỉ với {n} {word}, trong {secs} giây. Đang đợi mọi người.',
     timeUp: 'Hết giờ. Đang tổng kết điểm.',
@@ -211,7 +215,7 @@ const STRINGS = {
     errNoRoom: 'Không có phòng nào với mã đó. Hãy hỏi lại chủ phòng.',
     errConnect: 'Không kết nối được. Hãy kiểm tra mạng và thử lại.',
     errUnreachable: 'Không tới được phòng đó. Một số mạng chặn kết nối trực tiếp giữa các trình duyệt; hãy thử mạng khác.',
-    rejectStarted: 'Trận đấu đã bắt đầu. Hãy nhờ chủ phòng thêm bạn vào trận sau.',
+
     rejectFull: 'Phòng đã đầy.',
     rejectOther: 'Chủ phòng đã từ chối kết nối.',
     errLostRoom: 'Đã mất phòng. Có thể chủ phòng đã đóng thẻ trình duyệt của họ.',
@@ -225,8 +229,8 @@ const STRINGS = {
 
 // Copy for the messages the host sends to other players; follows the language of that round.
 const SERVER_STRINGS = {
-  en: { started: 'That game has already started. Ask the host to add you next game.', full: 'That room is full.', defaultName: 'Player' },
-  vi: { started: 'Trận đấu đã bắt đầu. Hãy nhờ chủ phòng thêm bạn vào trận sau.', full: 'Phòng đã đầy.', defaultName: 'Người chơi' },
+  en: { full: 'That room is full.', defaultName: 'Player' },
+  vi: { full: 'Phòng đã đầy.', defaultName: 'Người chơi' },
 };
 
 const LANG_STORE_KEY = 'wr-lang';
